@@ -821,6 +821,94 @@ describe('diff/json', function() {
         // Proof that the result above is consistent with JSON.stringify:
         expect(diffResult[0].value).to.eql(JSON.stringify(obj, null, '  '));
       });
+
+      it('snapshots array length before a replacer appends elements', function() {
+        function replacer(key, value) {
+          if (key === '0') {
+            this.push(2);
+          }
+          return value;
+        }
+        const changes = diffJson([1], [1], {stringifyReplacer: replacer});
+        expect(changes).to.eql([
+          { count: 3, value: '[\n  1\n]', added: false, removed: false }
+        ]);
+        // Proof that the result above is consistent with JSON.stringify:
+        expect(changes[0].value).to.equal(JSON.stringify([1], replacer, '  '));
+      });
+
+      it('visits original array positions after a replacer shortens its holder', function() {
+        function replacer(key, value) {
+          if (key === '0') {
+            this.length = 1;
+          }
+          return key !== '' && value === undefined ? 'missing' : value;
+        }
+        const changes = diffJson([1, 2, 3], [1, 2, 3], {stringifyReplacer: replacer});
+        expect(changes).to.eql([
+          { count: 5, value: '[\n  1,\n  "missing",\n  "missing"\n]', added: false, removed: false }
+        ]);
+        // Proof that the result above is consistent with JSON.stringify:
+        expect(changes[0].value).to.equal(JSON.stringify([1, 2, 3], replacer, '  '));
+      });
+
+      it('should bind the replacer to the containing object', function() {
+        const input = {omit: true, secret: 12};
+        function replacer(key, value) {
+          return key === 'secret' && this.omit ? '<redacted>' : value;
+        }
+        const diffResult = diffJson(input, input, {stringifyReplacer: replacer});
+        expect(diffResult).to.eql([
+          { count: 4, value: '{\n  "omit": true,\n  "secret": "<redacted>"\n}', added: false, removed: false }
+        ]);
+        // Proof that the result above is consistent with JSON.stringify:
+        expect(diffResult[0].value).to.equal(JSON.stringify(input, replacer, '  '));
+      });
+
+      it('should pass original object and array holders to the replacer', function() {
+        const input = {array: [1], nested: {value: 2}};
+        const holders = [];
+        function replacer(key, value) {
+          holders.push([key, this]);
+          return value;
+        }
+        canonicalize(input, null, null, replacer);
+        const expectedHolders = [
+          ['', {'': input}],
+          ['array', input],
+          ['0', input.array],
+          ['nested', input],
+          ['value', input.nested]
+        ];
+        expect(holders).to.eql(expectedHolders);
+        // Proof that the result above is consistent with JSON.stringify:
+        const jsonStringifyHolders = [];
+        JSON.stringify(input, function(key, value) {
+          jsonStringifyHolders.push([key, this]);
+          return value;
+        });
+        expect(jsonStringifyHolders).to.eql(expectedHolders);
+      });
+
+      it('passes expected value and holder to replacer when toJSON are both present', function() {
+        const replacement = {value: 1};
+        const input = {toJSON() { return replacement; }};
+        function replacer(key, value) {
+          if (key === '') {
+            expect(this['']).to.equal(input);
+            expect(value).to.equal(replacement);
+          } else {
+            expect(this).to.equal(replacement);
+          }
+          return value;
+        }
+        const diffResult = diffJson(input, input, {stringifyReplacer: replacer});
+        expect(diffResult).to.eql([
+          { count: 3, value: '{\n  "value": 1\n}', added: false, removed: false }
+        ]);
+        // Proof that the result above is consistent with JSON.stringify:
+        expect(diffResult[0].value).to.equal(JSON.stringify(input, replacer, '  '));
+      });
     });
   });
 });
