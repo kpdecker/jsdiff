@@ -890,7 +890,7 @@ describe('diff/json', function() {
         expect(jsonStringifyHolders).to.eql(expectedHolders);
       });
 
-      it('should retain the root holder before calling toJSON', function() {
+      it('passes expected value and holder to replacer when toJSON are both present', function() {
         const replacement = {value: 1};
         const input = {toJSON() { return replacement; }};
         function replacer(key, value) {
@@ -902,8 +902,12 @@ describe('diff/json', function() {
           }
           return value;
         }
-        expect(diffJson(input, input, {stringifyReplacer: replacer})[0].value)
-          .to.equal(JSON.stringify(input, replacer, '  '));
+        const diffResult = diffJson(input, input, {stringifyReplacer: replacer});
+        expect(diffResult).to.eql([
+          { count: 3, value: '{\n  "value": 1\n}', added: false, removed: false }
+        ]);
+        // Proof that the result above is consistent with JSON.stringify:
+        expect(diffResult[0].value).to.equal(JSON.stringify(input, replacer, '  '));
       });
     });
   });
