@@ -158,7 +158,7 @@ export function canonicalize(
 
   let canonicalizedObj: any;
 
-  if ('[object Array]' === Object.prototype.toString.call(obj)) {
+  if (Array.isArray(obj)) {
     stack.push(obj);
     // JSON.stringify snapshots the array length before visiting its elements.
     // (This matters in the perverse case where the length changes during
