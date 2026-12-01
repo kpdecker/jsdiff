@@ -23,25 +23,24 @@ interface Path {
 }
 
 /**
- * Bookkeeping for the "trim common prefix/suffix + discard unique tokens" optimisation (see
- * buildDiscardPlan). The maximal common prefix and suffix are cut off before anything else, so
- * that the counting pass only ever looks at the part that actually changed; tokens that then occur
- * (after normalization) on only one side of the remaining middle section can never be matched, so
- * they are dropped too and the Myers loop is executed only upon the remaining skeleton. This
- * records the trims and the skeleton plus everything needed to reinstate the dropped tokens
- * afterwards. All token values in here are strings - see the string-only guard in
- * buildDiscardPlan.
+ * Bookkeeping for the "cut the common prefix + discard tokens unique to one side" optimisation
+ * (see buildDiscardPlan). The maximal common prefix is cut off first, so that the occurrence scan
+ * only ever looks at the part that actually changed; tokens that then occur (after normalization)
+ * on only one side of the remaining middle section can never be matched, so they are dropped and
+ * the Myers loop is executed only upon the remaining skeleton. This records the cut and the
+ * skeleton plus everything needed to reinstate the dropped tokens afterwards. All token values in
+ * here are strings - see the string-only guard in buildDiscardPlan.
  */
 interface DiscardPlan {
-  /** Length of the maximal common prefix (in normalized terms), trimmed before diffing. It is
+  /** Length of the maximal common prefix (in normalized terms), cut before diffing. It is
    * reinstated as an equal component after the loop has run. The common suffix is deliberately
-   * not trimmed - see the comment at the trim below. */
+   * not cut - see the comment at the cut in buildDiscardPlan. */
   prefixLen: number;
   /** Full original token array lengths. */
   oldLen: number;
   newLen: number;
-  /** Present only when enough tokens are unique to one side of the middle section to be worth
-   * dropping; absent when the plan is trim-only. */
+  /** Always present in a returned plan: every plan that passes the guards drops the tokens
+   * unique to one side. */
   discard?: {
     /** Normalized forms of the skeleton tokens; the diff loop compares these. */
     oldSkNorm: string[];
@@ -116,8 +115,8 @@ export default class Diff<
   ): ChangeObject<ValueT>[] | undefined {
     const done = (lastComponent: DraftChangeObject | undefined) => {
       // The loop produces components for the (possibly skeleton-of-the-) middle section only.
-      // Reinstating the dropped tokens and the trimmed prefix/suffix happens at the component-list
-      // level, before buildValues (which slices the *original* token arrays by component count).
+      // Reinstating the dropped tokens and the cut prefix happens at the component-list level,
+      // before buildValues (which slices the *original* token arrays by component count).
       const components: DraftChangeObject[] = [];
       for (let component = lastComponent; component; component = component.previousComponent) {
         components.push(component);
@@ -128,14 +127,14 @@ export default class Diff<
         const expanded = this.expandDiscarded(
           components,
           discard,
-          prefixLen, prefixLen, // Both sides start after the trimmed prefix.
+          prefixLen, prefixLen, // Both sides start after the cut prefix.
           oldTokens.length, newTokens.length,
           options
         );
         components.length = 0;
         components.push(...expanded);
       }
-      // Reinstate the trimmed common prefix as an equal component. When the first middle
+      // Reinstate the cut common prefix as an equal component. When the first middle
       // component is also an equal run, the prefix must be merged into it: the unoptimised
       // algorithm's greedy seed extractCommon consumes the prefix together with any matched tokens
       // immediately following it as one maximal equal run. (With oneChangePerToken every token is
@@ -192,25 +191,30 @@ export default class Diff<
     const oldNormalizedAll = oldTokens.map(token => this.normalizeToken(token, options)),
           newNormalizedAll = newTokens.map(token => this.normalizeToken(token, options));
 
-    // A token that occurs (post-normalization) on only one side can never be matched, since a
-    // common subsequence consists solely of tokens occurring on both sides. Cutting the common
-    // prefix/suffix and dropping such tokens before diffing leaves every possible match intact
-    // while shrinking the N and the D of the O(ND) Myers loop; trimmed and dropped tokens are
-    // reinstated afterwards. This is the optimisation used by GNU diff and by git's xdiff.
+    // A token that occurs (post-normalization) on only one side must be an insertion or a
+    // deletion: no common subsequence can contain it, since every token of a common
+    // subsequence occurs on both sides. Dropping such tokens before diffing therefore leaves
+    // every possible match intact while shrinking the N and the D of the O(ND) Myers loop; the
+    // dropped tokens are reinstated afterwards. This is the optimisation used by GNU diff and by
+    // git's xdiff. The maximal common prefix is cut first so that the occurrence scan only has
+    // to look at the part that changed - the unoptimised loop consumes a common prefix in
+    // linear time anyway, so cutting it is not itself a speedup. The common suffix is
+    // deliberately left in place - see the comment at the cut in buildDiscardPlan.
     const plan = this.buildDiscardPlan(
       oldTokens, newTokens, oldNormalizedAll, newNormalizedAll, options);
 
-    // The diff loop below runs on the trimmed middle section, or on the skeleton thereof when
-    // discarding; all lengths from here on are loop-section lengths. The skeleton's normalized
-    // tokens are recorded as strings in the plan (see the string-only guard in buildDiscardPlan),
-    // but the loop consumes them as TokenT like any other normalized array.
+    // The diff loop below runs on the skeleton of the prefix-cut inputs when discarding, or on
+    // the full normalized arrays when the guards failed and no plan was built; all lengths from
+    // here on are loop-section lengths. The skeleton's normalized tokens are recorded as strings
+    // in the plan (see the string-only guard in buildDiscardPlan), but the loop consumes them as
+    // TokenT like any other normalized array.
     const prefixLen = plan ? plan.prefixLen : 0;
     const oldNormalized = plan?.discard
       ? (plan.discard.oldSkNorm as unknown as TokenT[])
-      : oldNormalizedAll.slice(prefixLen);
+      : oldNormalizedAll;
     const newNormalized = plan?.discard
       ? (plan.discard.newSkNorm as unknown as TokenT[])
-      : newNormalizedAll.slice(prefixLen);
+      : newNormalizedAll;
     const newLen = newNormalized.length, oldLen = oldNormalized.length;
 
     // Total edit distance = loop-section edit distance + the fixed cost of the dropped tokens, so
@@ -436,9 +440,9 @@ export default class Diff<
   }
 
   /**
-   * Builds a DiscardPlan by first cutting the maximal common prefix, then counting (normalized)
-   * token occurrences on both sides of the remaining middle section and dropping every token that
-   * has zero occurrences on the other side. Returns undefined - and leaves the
+   * Builds a DiscardPlan by first cutting the maximal common prefix, then collecting the distinct
+   * (normalized) token values on both sides of the remaining middle section and dropping every
+   * token whose value has zero occurrences on the other side. Returns undefined - and leaves the
    * caller running the plain, unoptimised algorithm - whenever the optimisation cannot safely be
    * applied:
    *
@@ -447,12 +451,12 @@ export default class Diff<
    * - `equals` is overridden by a subclass (same problem; note no built-in subclass overrides it,
    *   and subclasses that want this optimisation should override `normalizeToken` instead so that
    *   equal tokens normalize to the same string);
-   * - any token is not a string (Map keys compare by SameValueZero, so e.g. NaN would wrongly be
-   *   treated as matching itself, unlike the `===` used by the base `equals`).
+   * - any normalized token is not a string (Set keys compare by SameValueZero, so e.g. NaN would
+   *   wrongly be treated as matching itself, unlike the `===` used by the base `equals`).
    *
-   * When it can be applied but too little would be dropped for it to pay off, a trim-only plan
-   * (with no `discard` section) is returned; the caller then runs the loop on the mere middle
-   * section.
+   * Whenever the guards pass, the returned plan always carries a `discard` section: even when
+   * only a few tokens would be dropped, the O(n) skeleton bookkeeping is cheap next to the
+   * hashing already done, and every dropped token still shortens the O(ND) loop.
    */
   private buildDiscardPlan(
     oldTokens: TokenT[],
@@ -482,87 +486,62 @@ export default class Diff<
     const oldNorm = oldNormalized as string[];
     const newNorm = newNormalized as string[];
 
-    // Cut the maximal common prefix, so that everything below (and the diff loop itself) only
-    // looks at the part that changed after it. The comparison here is the same one the loop's
-    // seed path uses to consume the prefix, so this cuts exactly the unoptimised algorithm's
-    // first equal run. Note that the common *suffix* cannot be trimmed the same way: the
-    // unoptimised algorithm's final equal run is whatever its chosen alignment matches last, which
-    // is not necessarily the maximal common suffix (e.g. diffing ['foo','\r\n','bar'] against
-    // ['foo','  ','\r\n','\r\n','\r\n','bar'] in word mode, it matches the old '\r\n' against the
-    // middle of the inserted run rather than the trailing one, and inserts it), so forcing the
-    // suffix to the ends would change which minimal edit script gets picked.
+    // Cut the maximal common prefix, so that the occurrence scan below only looks at the part
+    // that changed after it. The comparison here is the same one the loop's seed path uses to
+    // consume the prefix, so this cuts exactly the unoptimised algorithm's first equal run. Note
+    // that the common *suffix* cannot be cut the same way: the unoptimised algorithm's final
+    // equal run is whatever its chosen alignment matches last, which is not necessarily the
+    // maximal common suffix (e.g. diffChars('aa', 'ba') produces [insert 'b'][equal 'a']
+    // [delete 'a'], matching the old leading 'a' against the new trailing 'a' and deleting the
+    // old trailing 'a' - cutting the suffix would force [delete 'a'][insert 'b'][equal 'a']
+    // instead), so forcing the suffix to the ends would change which minimal edit script gets
+    // picked.
     const minLen = Math.min(oldNorm.length, newNorm.length);
     let prefixLen = 0;
     while (prefixLen < minLen && oldNorm[prefixLen] === newNorm[prefixLen]) {
       prefixLen++;
     }
-    const midOldEnd = oldNorm.length;
-    const midNewEnd = newNorm.length;
-
-    function countMiddle(norm: string[], start: number, end: number): Map<string, number> {
-      const counts = new Map<string, number>();
+    function collectValues(norm: string[], start: number, end: number): Set<string> {
+      const values = new Set<string>();
       for (let i = start; i < end; i++) {
-        counts.set(norm[i], (counts.get(norm[i]) ?? 0) + 1);
+        values.add(norm[i]);
       }
-      return counts;
+      return values;
     }
-    const oldCounts = countMiddle(oldNorm, prefixLen, midOldEnd);
-    const newCounts = countMiddle(newNorm, prefixLen, midNewEnd);
-
-    // Decide whether discarding is worth it at all: count tokens whose *value* occurs only on one
-    // side of the middle section (those, and only those, get dropped). On mostly-shared inputs
-    // (the common case) running on the skeleton would be pure overhead, so skip the skeleton
-    // unless a substantial fraction of middle tokens gets dropped.
-    let discardedByOld = 0;
-    let discardedNew = 0;
-    for (const [value, count] of oldCounts) {
-      if (!newCounts.has(value)) {
-        discardedByOld += count;
-      }
-    }
-    for (const [value, count] of newCounts) {
-      if (!oldCounts.has(value)) {
-        discardedNew += count;
-      }
-    }
-    const plan: DiscardPlan = {
-      prefixLen,
-      oldLen: oldTokens.length,
-      newLen: newTokens.length
-    };
-    const midOldLen = midOldEnd - prefixLen;
-    const midNewLen = midNewEnd - prefixLen;
-    if (discardedByOld + discardedNew < (midOldLen + midNewLen) * 0.2) {
-      return plan;
-    }
+    const oldValues = collectValues(oldNorm, prefixLen, oldNorm.length);
+    const newValues = collectValues(newNorm, prefixLen, newNorm.length);
 
     function buildSkeleton(
       norm: string[],
       start: number,
       end: number,
-      otherCounts: Map<string, number>
+      otherValues: Set<string>
     ) {
       const skNorm: string[] = [];
       const skToOrig: number[] = [];
       for (let i = start; i < end; i++) {
-        if ((otherCounts.get(norm[i]) ?? 0) > 0) {
+        if (otherValues.has(norm[i])) {
           skNorm.push(norm[i]);
           skToOrig.push(i);
         }
       }
       return {skNorm, skToOrig};
     }
-    const oldS = buildSkeleton(oldNorm, prefixLen, midOldEnd, newCounts);
-    const newS = buildSkeleton(newNorm, prefixLen, midNewEnd, oldCounts);
-    plan.discard = {
-      oldSkNorm: oldS.skNorm,
-      newSkNorm: newS.skNorm,
-      oldSkToOrig: oldS.skToOrig,
-      newSkToOrig: newS.skToOrig,
-      discardedOld: discardedByOld,
-      discardedNew
+    const oldS = buildSkeleton(oldNorm, prefixLen, oldNorm.length, newValues);
+    const newS = buildSkeleton(newNorm, prefixLen, newNorm.length, oldValues);
+    return {
+      prefixLen,
+      oldLen: oldTokens.length,
+      newLen: newTokens.length,
+      discard: {
+        oldSkNorm: oldS.skNorm,
+        newSkNorm: newS.skNorm,
+        oldSkToOrig: oldS.skToOrig,
+        newSkToOrig: newS.skToOrig,
+        discardedOld: oldNorm.length - prefixLen - oldS.skNorm.length,
+        discardedNew: newNorm.length - prefixLen - newS.skNorm.length
+      }
     };
-    return plan;
   }
 
   /**
@@ -576,9 +555,9 @@ export default class Diff<
    * - Within one run of edits, the unoptimised algorithm always emits all removals before all
    *   insertions, merged into at most one removal and one insertion component (the loop's
    *   addToPath merges consecutive edits of the same kind, and its tie-breaking never places an
-   *   insertion before a removal within a run - verified empirically across all diff functions
-   *   and option combinations). A run is therefore fully described by two counts: how many old
-   *   and how many new tokens it consumes.
+   *   insertion before a removal within a run - the output contract the diff functions have had
+   *   since #439). A run is therefore fully described by two counts: how many old and how many
+   *   new tokens it consumes.
    * - Every run of edits corresponds to one contiguous slice of the old token array and one of
    *   the new token array (the equal components and the runs partition both arrays in order), so
    *   buildValues can reconstruct the values from the counts alone.
