@@ -36,9 +36,6 @@ interface DiscardPlan {
    * reinstated as an equal component after the loop has run. The common suffix is deliberately
    * not cut - see the comment at the cut in buildDiscardPlan. */
   prefixLen: number;
-  /** Full original token array lengths. */
-  oldLen: number;
-  newLen: number;
   /** Always present in a returned plan: every plan that passes the guards drops the tokens
    * unique to one side. */
   discard?: {
@@ -132,38 +129,47 @@ export default class Diff<
           options
         );
         components.length = 0;
-        components.push(...expanded);
-      }
-      // Reinstate the cut common prefix as an equal component. When the first middle
-      // component is also an equal run, the prefix must be merged into it: the unoptimised
-      // algorithm's greedy seed extractCommon consumes the prefix together with any matched tokens
-      // immediately following it as one maximal equal run. (With oneChangePerToken every token is
-      // its own component, so there is nothing to merge.)
-      const oneChangePerToken = !!options.oneChangePerToken;
-      if (components.length === 0) {
-        // Nothing but the prefix: it alone is the equal run.
-        if (oneChangePerToken) {
-          for (let i = 0; i < prefixLen; i++) {
-            components.push({added: false, removed: false, count: 1});
-          }
-        } else if (prefixLen > 0) {
-          components.push({added: false, removed: false, count: prefixLen});
+        // No spread call: `expanded` can hold one component per token, which is past the engine's
+        // spread-call argument limit on large inputs.
+        for (const component of expanded) {
+          components.push(component);
         }
-      } else if (prefixLen > 0) {
-        const first = components[0];
-        if (!oneChangePerToken && !first.added && !first.removed) {
-          first.count += prefixLen;
+      }
+      // Determine the components that reinstate the cut common prefix in front of the loop
+      // output. When the first loop component is also an equal run, the prefix merges into it:
+      // the unoptimised algorithm's greedy seed extractCommon consumes the prefix together with
+      // any matched tokens immediately following it as one maximal equal run. (With
+      // oneChangePerToken every token is its own component, so there is nothing to merge.)
+      const oneChangePerToken = !!options.oneChangePerToken;
+      const prefixComponents: DraftChangeObject[] = [];
+      if (prefixLen > 0) {
+        if (components.length === 0 || oneChangePerToken) {
+          // Nothing to merge into (or merging is disabled): the prefix becomes plain equal
+          // components - one per token under oneChangePerToken, one merged run otherwise.
+          if (oneChangePerToken) {
+            for (let i = 0; i < prefixLen; i++) {
+              prefixComponents.push({added: false, removed: false, count: 1});
+            }
+          } else {
+            prefixComponents.push({added: false, removed: false, count: prefixLen});
+          }
         } else {
-          components.unshift(
-            ...(oneChangePerToken
-              ? Array.from({length: prefixLen}, () => ({added: false, removed: false, count: 1}))
-              : [{added: false, removed: false, count: prefixLen}])
-          );
+          const first = components[0];
+          if (!first.added && !first.removed) {
+            first.count += prefixLen;
+          } else {
+            prefixComponents.push({added: false, removed: false, count: prefixLen});
+          }
         }
       }
       // Rebuild the back-to-front linked list buildValues expects: the head is the LAST component
-      // in output order, and previousComponent links towards earlier components.
+      // in output order, and previousComponent links towards earlier components. The prefix
+      // components precede the loop's output.
       let head: DraftChangeObject | undefined;
+      for (const component of prefixComponents) {
+        component.previousComponent = head;
+        head = component;
+      }
       for (const component of components) {
         component.previousComponent = head;
         head = component;
@@ -531,8 +537,6 @@ export default class Diff<
     const newS = buildSkeleton(newNorm, prefixLen, newNorm.length, oldValues);
     return {
       prefixLen,
-      oldLen: oldTokens.length,
-      newLen: newTokens.length,
       discard: {
         oldSkNorm: oldS.skNorm,
         newSkNorm: newS.skNorm,
