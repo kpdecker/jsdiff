@@ -117,11 +117,19 @@ describe('diff/character', function() {
       expect(diffChars('whatever', 'whatever else', {callback: () => {}})).to.be.undefined;
     });
 
+    // (Inputs chosen to not trigger the discard-unique-tokens optimisation (there's no common
+    // prefix, and 'a' and 'b' both occur on both sides) while still having a large edit distance
+    // (namely 2000) so the diff takes many async iterations.)
+    const oldText = 'a'.repeat(1000) + 'b'.repeat(1000);
+    const newText = 'b'.repeat(1000) + 'a'.repeat(1000);
+
     it('should not wait for a timer between iterations in async mode', function(done) {
       // 1000 insertions take 1000 iterations. Waiting for setTimeout between them used to take
       // at least 1s in Node and 4s in browsers, due to timer clamping.
+      // We deliberately choose our inputs to avoid triggering the discard-unique-tokens
+      // optimization.
       const start = Date.now();
-      diffChars('', 'a'.repeat(1000), function(diffResult) {
+      diffChars(oldText, newText, function(diffResult) {
         expect(diffResult).to.have.length(1);
         expect(Date.now() - start).to.be.below(500);
         done();
@@ -131,11 +139,6 @@ describe('diff/character', function() {
     it('does not starve timers while it runs', function(done) {
       // Confirm that we're actually yielding control back to the event loop in a way that allows
       // other stuff to run - that is after all the point of async mode!
-      // (Inputs chosen to not trigger the discard-unique-tokens optimisation: 'a' and 'b' both
-      // occur on both sides, but the edit distance is still large - 2000 - so the diff takes many
-      // async iterations.)
-      const oldText = 'a'.repeat(1000) + 'b'.repeat(1000);
-      const newText = 'b'.repeat(1000) + 'a'.repeat(1000);
       let ticks = 0;
       const interval = setInterval(() => { ticks++; }, 1);
       diffChars(oldText, newText, {callback: () => {
