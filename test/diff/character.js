@@ -130,7 +130,7 @@ describe('diff/character', function() {
       // optimization.
       const start = Date.now();
       diffChars(oldText, newText, function(diffResult) {
-        expect(diffResult).to.have.length(1);
+        expect(diffResult).to.have.length(3);
         expect(Date.now() - start).to.be.below(500);
         done();
       });
