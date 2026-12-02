@@ -15,6 +15,7 @@
 - [#730](https://github.com/kpdecker/jsdiff/pull/730) **The JSON serialization used by `diffJson` is now consistent with `JSON.stringify`** in a slew of unusual (and sometimes artificial and unimportant) cases where previously it inadvertently deviated.
 - [#726](https://github.com/kpdecker/jsdiff/pull/726) **`diffWords` now dedupes whitespace between tokens even in `oneChangePerToken` mode.**
 - [#732](https://github.com/kpdecker/jsdiff/pull/732) **Added an overridable `normalizeToken` method to the base `Diff` class.** This method returns a "normalized" form of each token that should be used for equality comparisons between tokens (though the raw, un-normalized form of the tokens will still be what gets used in the change objects returned by `diff()`). This pattern sped up some realistic benchmarks by 2x or more by avoiding the need to normalize tokens repeatedly inside the `.equals()` method.
+- [#744](https://github.com/kpdecker/jsdiff/pull/744) **jsdiff now discards tokens that are unique to one side of the diff before running the Myers algorithm**, like GNU `diff` and Git do. This does not change the end results but makes jsdiff faster in cases where such tokens exist.
 
 ## 9.0.0
 
