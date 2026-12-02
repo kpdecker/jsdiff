@@ -205,10 +205,12 @@ export default class Diff<
     // The dropped tokens cost one edit each regardless of what the main loop finds, so lowering
     // maxEditLength by their count keeps the abort meaning "the full edit distance exceeds the
     // limit" - and if they alone exceed it, no edit script within the limit exists and the diff
-    // aborts right here.
+    // aborts right here. If no tokens were dropped, leave the seed path to handle identical inputs
+    // even when maxEditLength is negative, as the unoptimised algorithm historically did.
     if (plan) {
-      maxEditLength -= plan.discard.discardedOld + plan.discard.discardedNew;
-      if (maxEditLength < 0) {
+      const discardedCount = plan.discard.discardedOld + plan.discard.discardedNew;
+      maxEditLength -= discardedCount;
+      if (discardedCount > 0 && maxEditLength < 0) {
         if (callback) {
           enqueueTask(function() { (callback as DiffCallbackAbortable<ValueT>)(undefined); });
         }
