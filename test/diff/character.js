@@ -10,6 +10,22 @@ describe('diff/character', function() {
       expect(convertChangesToXML(diffResult)).to.equal('<del>Old</del><ins>New</ins> Value<ins>MoreData</ins>.');
     });
 
+    describe('maxEditLength option', function() {
+      // Regression test for https://github.com/kpdecker/jsdiff/pull/744#discussion_r4768835910
+      it('succeeds with identical inputs even with a negative limit', function() {
+        expect(diffChars('abc', 'abc', {maxEditLength: -1})).to.deep.equal([
+          {value: 'abc', count: 3, added: false, removed: false}
+        ]);
+      });
+
+      it('counts all edits against the limit', function() {
+        expect(diffChars('a', 'b', {maxEditLength: 1})).to.be.undefined;
+        expect(diffChars('a', 'b', {maxEditLength: 2})).to.deep.equal(diffChars('a', 'b'));
+        expect(diffChars('aXbc', 'aYcb', {maxEditLength: 3})).to.be.undefined;
+        expect(diffChars('aXbc', 'aYcb', {maxEditLength: 4})).to.deep.equal(diffChars('aXbc', 'aYcb'));
+      });
+    });
+
     describe('oneChangePerToken option', function() {
       it('emits one change per character', function() {
         const diffResult = diffChars('Old Value.', 'New ValueMoreData.', {oneChangePerToken: true});
