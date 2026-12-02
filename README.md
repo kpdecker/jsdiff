@@ -465,5 +465,6 @@ See [LICENSE](https://github.com/kpdecker/jsdiff/blob/master/LICENSE).
 
 jsdiff deviates from the published algorithm in a couple of ways that don't affect results but do affect performance:
 
-* jsdiff keeps track of the diff for each diagonal using a linked list of change objects for each diagonal, rather than the historical array of furthest-reaching D-paths on each diagonal contemplated on page 8 of Myers's paper.
+* Before running the Myers algorithm, jsdiff chops off common prefixes from the texts to be diffed and then discards from the rumps of each text any tokens that are unique to either the old text or the new text (and which therefore necessarily represent insertions or deletions). Insertions or deletions of these tokens are then added into the result after the Myers algorithm runs. This allows diffs where the inserted or deleted tokens are all unique to one side to execute in linear time, and otherwise reduces the size of both *N* and *D* in the algorithm's overall *O(ND)* time complexity.
 * jsdiff skips considering diagonals where the furthest-reaching D-path would go off the edge of the edit graph. This dramatically reduces the time cost (from quadratic to linear) in cases where the new text just appends or truncates content at the end of the old text.
+* jsdiff keeps track of the diff for each diagonal using a linked list of change objects for each diagonal, rather than the historical array of furthest-reaching D-paths on each diagonal contemplated on page 8 of Myers's paper.
