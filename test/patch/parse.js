@@ -27,6 +27,11 @@ describe('patch/parse', function() {
           ]
         }]);
     });
+    it('should parse a stripped blank context line at the end of the final hunk', function() {
+      // GNU diff --suppress-blank-empty omits the space on empty context lines.
+      expect(parsePatch('@@ -1,2 +1,2 @@\n-old\n+new\n\n')[0].hunks[0].lines)
+        .to.eql(['-old', '+new', '']);
+    });
     it('should parse single line hunks', function() {
       expect(parsePatch(
 `@@ -1 +1 @@
