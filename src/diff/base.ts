@@ -111,13 +111,13 @@ export default class Diff<
     callback: DiffCallbackAbortable<ValueT> | DiffCallbackNonabortable<ValueT> | undefined
   ): ChangeObject<ValueT>[] | undefined {
     const done = (lastComponent: DraftChangeObject | undefined) => {
-      // The main Myers algorithm loop (implemented below via repeated calls to execEditLength)
-      // produces components for the skeleton of the rump only (the rump being each input minus
-      // its cut common prefix, and the skeleton the rump minus its dropped tokens), as a
-      // back-to-front linked list. Walk it into an array in output order (detaching the links as
-      // we go, so the components end up as plain objects), then reinstate the dropped tokens and
-      // the cut prefix at the array level, before buildValues (which slices the *original* token
-      // arrays by component count). Here and below, "the main loop" refers to that loop.
+      // The main Myers algorithm loop (henceforth "the main loop", implemented below via repeated
+      // calls to execEditLength) produced components for the skeleton of the rump only (the rump
+      // being each input minus its cut common prefix, and the skeleton the rump minus its dropped
+      // tokens), as a back-to-front linked list. Walk it into an array in output order (detaching
+      // the links as we go, so the components end up as plain objects), then reinstate the dropped
+      // tokens and the cut prefix at the array level, before buildValues (which slices the
+      // *original* token arrays by component count).
       let components: DraftChangeObject[] = [];
       for (let component = lastComponent; component;) {
         const previous = component.previousComponent;
