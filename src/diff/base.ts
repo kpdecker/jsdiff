@@ -5,7 +5,7 @@ import {enqueueTask} from '../util/yield.js';
  * Like a ChangeObject, but with no value and an extra `previousComponent` property.
  * While the diff algorithm runs, components are chained back-to-front via `.previousComponent`
  * (each path through the edit graph owns the tail of such a chain); once a path reaches the end,
- * `done` walks the chain into an array in output order, dropping the links; buildValues then
+ * `done` converts the chain into an array in output order, dropping the links; buildValues then
  * fills in the values before the components are returned to the caller.
  */
 interface DraftChangeObject {
@@ -33,9 +33,9 @@ interface Path {
  * here are strings - see the string-only guard in buildDiscardPlan.
  */
 interface DiscardPlan {
-  /** Length of the maximal common prefix (in normalized terms), cut before diffing and
-   * reinstated at the front of the output afterwards. The common suffix is deliberately not
-   * cut - see the comment at the cut in buildDiscardPlan. */
+  /** Length of the maximal common prefix, cut before diffing and reinstated at the front of the
+   * output afterwards. The common suffix is deliberately not cut - see the comment at the cut
+   * in buildDiscardPlan. */
   prefixLen: number;
   discard: {
     /** Normalized forms of the skeleton tokens; the main loop compares these. */
