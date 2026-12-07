@@ -41,7 +41,7 @@ interface DiscardPlan {
     /** Normalized forms of the skeleton tokens; the main loop compares these. */
     oldSkNorm: string[];
     newSkNorm: string[];
-    /** For each skeleton token, its index in the (normalized) input it came from. Strictly
+    /** For each skeleton token, its index in the input it came from. Strictly
      * increasing. */
     oldSkToOrig: number[];
     newSkToOrig: number[];
