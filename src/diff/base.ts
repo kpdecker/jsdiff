@@ -131,23 +131,15 @@ export default class Diff<
         components = this.expandDiscarded(components, plan, options);
       }
 
-      // Reinstate the cut prefix in front of the output. When the first component is an equal
-      // run, the prefix merges into it, because the unoptimised algorithm's very first
-      // extractCommon call consumes the prefix together with any matched tokens immediately
-      // following it as one maximal equal run. (With oneChangePerToken every token is its own
-      // component, so there is nothing to merge.)
+      // The prefix is maximal, so after dropped tokens are reinstated the remaining components
+      // are either empty or begin with an edit, never an equal run.
       if (prefixLen > 0) {
-        const first = components[0];
-        if (first && !options.oneChangePerToken && !first.added && !first.removed) {
-          first.count += prefixLen;
-        } else {
-          // No spread call: the prefix can be arbitrarily long, past the engine's spread-call
-          // argument limit.
-          const prefixComponents = options.oneChangePerToken
-            ? Array.from({length: prefixLen}, () => ({added: false, removed: false, count: 1}))
-            : [{added: false, removed: false, count: prefixLen}];
-          components = prefixComponents.concat(components);
-        }
+        // No spread call: the prefix can be arbitrarily long, past the engine's spread-call
+        // argument limit.
+        const prefixComponents = options.oneChangePerToken
+          ? Array.from({length: prefixLen}, () => ({added: false, removed: false, count: 1}))
+          : [{added: false, removed: false, count: prefixLen}];
+        components = prefixComponents.concat(components);
       }
 
       let value = this.buildValues(components, newTokens, oldTokens);
