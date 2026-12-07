@@ -134,8 +134,6 @@ export default class Diff<
       // The prefix is maximal, so after dropped tokens are reinstated the remaining components
       // are either empty or begin with an edit, never an equal run.
       if (prefixLen > 0) {
-        // No spread call: the prefix can be arbitrarily long, past the engine's spread-call
-        // argument limit.
         const prefixComponents = options.oneChangePerToken
           ? Array.from(
               { length: prefixLen },
