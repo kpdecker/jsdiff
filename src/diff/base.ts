@@ -137,7 +137,10 @@ export default class Diff<
         // No spread call: the prefix can be arbitrarily long, past the engine's spread-call
         // argument limit.
         const prefixComponents = options.oneChangePerToken
-          ? Array.from({length: prefixLen}, () => ({added: false, removed: false, count: 1}))
+          ? Array.from(
+              { length: prefixLen },
+              () => ({ added: false, removed: false, count: 1 })
+            )
           : [{added: false, removed: false, count: prefixLen}];
         components = prefixComponents.concat(components);
       }
