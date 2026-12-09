@@ -27,9 +27,9 @@ interface Path {
  * Bookkeeping for the "cut the common prefix + discard tokens unique to one side" optimisation
  * (see buildDiscardPlan). The maximal common prefix is cut off first; what remains of each input
  * is its rump. The occurrence scan only ever looks at the rump, and tokens that occur (after
- * normalization) on only one side of the rump, as well as NaN, can never be matched. They are
- * dropped and the main Myers algorithm loop runs on the remaining skeleton only. This records the
- * cut and the skeleton plus everything needed to reinstate the dropped tokens afterwards.
+ * normalization) on only one side of the rump can never be matched, so they are dropped and the
+ * main Myers algorithm loop runs on the remaining skeleton only. This records the cut and the
+ * skeleton plus everything needed to reinstate the dropped tokens afterwards.
  */
 interface DiscardPlan<TokenT> {
   /** Length of the maximal common prefix, cut before diffing and reinstated at the front of the
