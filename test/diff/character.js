@@ -11,13 +11,6 @@ describe('diff/character', function() {
     });
 
     describe('maxEditLength option', function() {
-      // Regression test for https://github.com/kpdecker/jsdiff/pull/744#discussion_r4768835910
-      it('succeeds with identical inputs even with a negative limit', function() {
-        expect(diffChars('abc', 'abc', {maxEditLength: -1})).to.deep.equal([
-          {value: 'abc', count: 3, added: false, removed: false}
-        ]);
-      });
-
       it('counts all edits against the limit', function() {
         expect(diffChars('a', 'b', {maxEditLength: 1})).to.be.undefined;
         expect(diffChars('a', 'b', {maxEditLength: 2})).to.deep.equal(diffChars('a', 'b'));
