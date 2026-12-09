@@ -10,6 +10,15 @@ describe('diff/character', function() {
       expect(convertChangesToXML(diffResult)).to.equal('<del>Old</del><ins>New</ins> Value<ins>MoreData</ins>.');
     });
 
+    describe('maxEditLength option', function() {
+      it('counts all edits against the limit', function() {
+        expect(diffChars('a', 'b', {maxEditLength: 1})).to.be.undefined;
+        expect(diffChars('a', 'b', {maxEditLength: 2})).to.deep.equal(diffChars('a', 'b'));
+        expect(diffChars('aXbc', 'aYcb', {maxEditLength: 3})).to.be.undefined;
+        expect(diffChars('aXbc', 'aYcb', {maxEditLength: 4})).to.deep.equal(diffChars('aXbc', 'aYcb'));
+      });
+    });
+
     describe('oneChangePerToken option', function() {
       it('emits one change per character', function() {
         const diffResult = diffChars('Old Value.', 'New ValueMoreData.', {oneChangePerToken: true});
@@ -101,12 +110,17 @@ describe('diff/character', function() {
       expect(diffChars('whatever', 'whatever else', {callback: () => {}})).to.be.undefined;
     });
 
+    // No common prefix, and both tokens occur on both sides, so the discard-unique-tokens
+    // optimization cannot shorten the diff. The short old text keeps each iteration cheap.
+    const oldText = 'ba';
+    const newText = 'ab' + 'b'.repeat(999);
+
     it('should not wait for a timer between iterations in async mode', function(done) {
-      // 1000 insertions take 1000 iterations. Waiting for setTimeout between them used to take
+      // The edit distance is 1001, so waiting for setTimeout between iterations used to take
       // at least 1s in Node and 4s in browsers, due to timer clamping.
       const start = Date.now();
-      diffChars('', 'a'.repeat(1000), function(diffResult) {
-        expect(diffResult).to.have.length(1);
+      diffChars(oldText, newText, function(diffResult) {
+        expect(diffResult).to.have.length(3);
         expect(Date.now() - start).to.be.below(500);
         done();
       });
@@ -115,15 +129,28 @@ describe('diff/character', function() {
     it('does not starve timers while it runs', function(done) {
       // Confirm that we're actually yielding control back to the event loop in a way that allows
       // other stuff to run - that is after all the point of async mode!
-      const oldText = 'ax'.repeat(1000);
-      const newText = 'ay'.repeat(1000);
       let ticks = 0;
+      let comparisons = 0;
       const interval = setInterval(() => { ticks++; }, 1);
-      diffChars(oldText, newText, {callback: () => {
-        clearInterval(interval);
-          expect(ticks).to.be.at.least(100);
+      diffChars(oldText, newText, {
+        comparator: (left, right) => {
+          // These tokens are compared repeatedly across separate edit-length iterations.
+          // Slow every tenth such comparison so the test runs long enough even on fast machines.
+          if (left === 'a' && right === 'b' && ++comparisons % 10 === 0) {
+            const start = Date.now();
+            while (Date.now() < start + 1) {
+              // Do nothing
+            }
+          }
+          return left === right;
+        },
+        callback: () => {
+          clearInterval(interval);
+          expect(comparisons).to.be.at.least(100);
+          expect(ticks).to.be.at.least(10);
           done();
-      }});
+        }
+      });
     });
   });
 });

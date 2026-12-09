@@ -1,4 +1,4 @@
-import {diffArrays} from '../../libesm/diff/array.js';
+import {arrayDiff, diffArrays} from '../../libesm/diff/array.js';
 
 import {expect} from 'chai';
 
@@ -32,6 +32,226 @@ describe('diff/array', function() {
         {count: 1, value: [c], removed: false, added: true}
       ]);
     });
+    describe('discarding tokens that cannot match', function() {
+      const ArrayDiff = arrayDiff.constructor;
+
+      // A comparator disables the optimization, giving us the same Myers algorithm as a reference.
+      function unoptimized(diff, oldTokens, newTokens, options = {}) {
+        return diff.diff(oldTokens, newTokens, {...options, comparator: (left, right) => left === right});
+      }
+
+      // Inspect the actual input to the Myers loop without overriding equals (which would disable
+      // the optimization). Use a separate instance so concurrent diffs cannot affect the spy.
+      function observeSkeleton(diff) {
+        const extractCommon = diff.extractCommon;
+        let skeleton;
+        diff.extractCommon = function(path, newTokens, oldTokens, k, options) {
+          if (!skeleton) {
+            skeleton = {oldTokens: oldTokens.slice(), newTokens: newTokens.slice()};
+          }
+          return extractCommon.call(this, path, newTokens, oldTokens, k, options);
+        };
+        return () => skeleton;
+      }
+
+      function expectTokens(actual, expected) {
+        expect(actual).to.have.length(expected.length);
+        expected.forEach((token, i) => expect(actual[i]).to.equal(token));
+      }
+
+      // Compare token values by identity as well as component flags and counts. Deep equality alone
+      // would miss a wrong choice between two distinct objects with the same properties.
+      function expectSameChanges(actual, expected) {
+        if (expected === undefined) {
+          expect(actual).to.be.undefined;
+          return;
+        }
+        expect(actual).to.have.length(expected.length);
+        expected.forEach((change, i) => {
+          expect(actual[i]).to.include({count: change.count, added: change.added, removed: change.removed});
+          expect(actual[i].value).to.have.length(change.value.length);
+          change.value.forEach((token, j) => expect(Object.is(actual[i].value[j], token)).to.equal(true));
+        });
+      }
+
+      async function runAsync(start) {
+        let synchronous = true, calledSynchronously;
+        const result = await new Promise(resolve => {
+          const returned = start(value => {
+            calledSynchronously = synchronous;
+            resolve(value);
+          });
+          expect(returned).to.be.undefined;
+          synchronous = false;
+        });
+        expect(calledSynchronously).to.equal(false);
+        return result;
+      }
+
+      function checkDiff(oldTokens, newTokens, expectedOldSkeleton, expectedNewSkeleton, options = {}) {
+        const expected = unoptimized(new ArrayDiff(), oldTokens, newTokens, options);
+        const diff = new ArrayDiff();
+        const getSkeleton = observeSkeleton(diff);
+        const actual = diff.diff(oldTokens, newTokens, options);
+        expectSameChanges(actual, expected);
+        expectSameChanges(diffArrays(oldTokens, newTokens, options), expected);
+        const skeleton = getSkeleton();
+        expect(skeleton).not.to.be.undefined;
+        expectTokens(skeleton.oldTokens, expectedOldSkeleton);
+        expectTokens(skeleton.newTokens, expectedNewSkeleton);
+        return actual;
+      }
+
+      it('discards NaN even when it occurs on both sides', function() {
+        const result = checkDiff(
+          [NaN, 1, NaN, 2, NaN], [NaN, 1, NaN, 2, NaN], [1, 2], [1, 2]
+        );
+        expect(result.filter(change => change.added || change.removed)
+          .reduce((count, change) => count + change.count, 0)).to.equal(6);
+        expect(result.filter(change => !change.added && !change.removed)
+          .flatMap(change => change.value)).to.deep.equal([1, 2]);
+      });
+
+      it('uses object identity, not structural equality, including after a common prefix', function() {
+        const prefix = {}, shared = {value: 1};
+        const oldOnly1 = {value: 1}, oldOnly2 = {value: 1};
+        const newOnly1 = {value: 1}, newOnly2 = {value: 1};
+        checkDiff(
+          [prefix, oldOnly1, shared, oldOnly2, shared],
+          [prefix, newOnly1, shared, newOnly2, shared],
+          [shared, shared], [shared, shared]
+        );
+      });
+
+      it('keeps 0 and -0 as matches while dropping one-sided numbers', function() {
+        checkDiff(
+          [0, 11, -0, 12, 13, -0], [-0, 21, 0, 22, 13, 0],
+          [-0, 13, -0], [0, 13, 0]
+        );
+      });
+
+      it('handles mixed types, symbols, undefined and null after normalization', function() {
+        const sharedSymbol = Symbol('shared'), oldSymbol = Symbol('same'), newSymbol = Symbol('same');
+        const sharedObject = {};
+        function sharedFunction() {}
+        checkDiff(
+          ['PREFIX', oldSymbol, null, undefined, sharedObject, 1, 1n, sharedFunction, false, '', -0, sharedSymbol, 'CASE'],
+          ['prefix', newSymbol, null, undefined, sharedObject, '1', 1n, sharedFunction, false, '', 0, sharedSymbol, 'case'],
+          [null, undefined, sharedObject, 1n, sharedFunction, false, '', -0, sharedSymbol, 'case'],
+          [null, undefined, sharedObject, 1n, sharedFunction, false, '', 0, sharedSymbol, 'case'],
+          {ignoreCase: true, oneChangePerToken: true}
+        );
+      });
+
+      it('uses normalized values, including non-strings and NaN, rather than original tokens', function() {
+        const shared = {}, symbol = Symbol('normalized');
+        const normalized = new Map([
+          ['prefix', 7], ['old-only', {}], ['new-only', {}], ['left', shared], ['right', shared],
+          ['old-nan', NaN], ['new-nan', NaN], ['old-zero', -0], ['new-zero', 0], ['last', symbol]
+        ]);
+        class NormalizingArrayDiff extends ArrayDiff {
+          normalizeToken(token, options) {
+            return normalized.get(super.normalizeToken(token, options));
+          }
+        }
+        const oldTokens = ['PREFIX', 'old-only', 'left', 'old-nan', 'old-zero', 'last'];
+        const newTokens = ['prefix', 'new-only', 'right', 'new-nan', 'new-zero', 'last'];
+        const options = {ignoreCase: true};
+        const reference = unoptimized(new NormalizingArrayDiff(), oldTokens, newTokens, options);
+        const diff = new NormalizingArrayDiff();
+        const getSkeleton = observeSkeleton(diff);
+        const actual = diff.diff(oldTokens, newTokens, options);
+        expectSameChanges(actual, reference);
+        expectTokens(getSkeleton().oldTokens, [shared, -0, symbol]);
+        expectTokens(getSkeleton().newTokens, [shared, 0, symbol]);
+      });
+
+      it('does not discard tokens that a custom comparator or equals override can match', function() {
+        const oldObject = {id: 1}, newObject = {id: 1};
+        const oldTokens = [oldObject, 10], newTokens = [newObject, 10];
+        function equals(left, right) {
+          return left === right || (typeof left === 'object' && typeof right === 'object' && left.id === right.id);
+        }
+        class CustomEqualsArrayDiff extends ArrayDiff {
+          equals(left, right) {
+            return equals(left, right);
+          }
+        }
+        for (const [diff, options] of [
+          [new ArrayDiff(), {comparator: equals}],
+          [new CustomEqualsArrayDiff(), {}]
+        ]) {
+          const getSkeleton = observeSkeleton(diff);
+          const result = diff.diff(oldTokens, newTokens, options);
+          expectSameChanges(result, [{count: 2, value: newTokens, added: false, removed: false}]);
+          expectTokens(getSkeleton().oldTokens, oldTokens);
+          expectTokens(getSkeleton().newTokens, newTokens);
+        }
+      });
+
+      it('allows a custom comparator to match NaN', function() {
+        expectSameChanges(diffArrays([NaN], [NaN], {comparator: Object.is}), [
+          {count: 1, value: [NaN], added: false, removed: false}
+        ]);
+      });
+
+      it('counts discarded tokens and skeleton edits against maxEditLength', function() {
+        const oldTokens = [NaN, 1, 2, NaN, 3];
+        const newTokens = [NaN, 2, 1, NaN, 3];
+        const referenceDiff = new ArrayDiff();
+        const reference = unoptimized(referenceDiff, oldTokens, newTokens);
+        expect(reference.filter(change => change.added || change.removed)
+          .reduce((count, change) => count + change.count, 0)).to.equal(6);
+        for (const maxEditLength of [0, 3, 4, 5, 6, 7]) {
+          const options = {maxEditLength};
+          const expected = unoptimized(referenceDiff, oldTokens, newTokens, options);
+          expectSameChanges(diffArrays(oldTokens, newTokens, options), expected);
+          if (maxEditLength < 6) {
+            expect(expected).to.be.undefined;
+          } else {
+            expectSameChanges(expected, reference);
+          }
+        }
+        checkDiff(oldTokens, newTokens, [1, 2, 3], [2, 1, 3], {maxEditLength: 6});
+      });
+
+      it('preserves results and edit limits in async mode while pruning', async function() {
+        const oldTokens = [NaN, 1, 2, NaN, 3];
+        const newTokens = [NaN, 2, 1, NaN, 3];
+        for (const maxEditLength of [3, 5, 6]) {
+          const options = {maxEditLength};
+          const expected = unoptimized(new ArrayDiff(), oldTokens, newTokens, options);
+          const diff = new ArrayDiff();
+          const getSkeleton = observeSkeleton(diff);
+          const actual = await runAsync(callback => diff.diff(oldTokens, newTokens, {...options, callback}));
+          expectSameChanges(actual, expected);
+          const publicResult = await runAsync(callback => diffArrays(oldTokens, newTokens, {...options, callback}));
+          expectSameChanges(publicResult, expected);
+          if (maxEditLength >= 5) {
+            expectTokens(getSkeleton().oldTokens, [1, 2, 3]);
+            expectTokens(getSkeleton().newTokens, [2, 1, 3]);
+          }
+        }
+      });
+
+      it('handles an all-discarded NaN diff asynchronously at the edit limit', async function() {
+        for (const maxEditLength of [1, 2]) {
+          const options = {maxEditLength};
+          const expected = unoptimized(new ArrayDiff(), [NaN], [NaN], options);
+          const diff = new ArrayDiff();
+          const getSkeleton = observeSkeleton(diff);
+          const actual = await runAsync(callback => diff.diff([NaN], [NaN], {...options, callback}));
+          expectSameChanges(actual, expected);
+          const publicResult = await runAsync(callback => diffArrays([NaN], [NaN], {...options, callback}));
+          expectSameChanges(publicResult, expected);
+          if (maxEditLength === 2) {
+            expectTokens(getSkeleton().oldTokens, []);
+            expectTokens(getSkeleton().newTokens, []);
+          }
+        }
+      });
+    });
+
     describe('anti-aliasing', function() {
       // Test apparent contract that no chunk value is ever an input argument.
       const value = [0, 1, 2];

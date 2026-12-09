@@ -3,9 +3,10 @@ import {enqueueTask} from '../util/yield.js';
 
 /**
  * Like a ChangeObject, but with no value and an extra `previousComponent` property.
- * A linked list of these (linked via `.previousComponent`) is used internally in the code below to
- * keep track of the state of the diffing algorithm, but gets converted to an array of
- * ChangeObjects before being returned to the caller.
+ * While the diff algorithm runs, components are chained back-to-front via `.previousComponent`
+ * (each path through the edit graph owns the tail of such a chain); once a path reaches the end,
+ * `done` converts the chain into an array in output order, dropping the links; buildValues then
+ * fills in the values before the components are returned to the caller.
  */
 interface DraftChangeObject {
     added: boolean;
@@ -20,6 +21,33 @@ interface DraftChangeObject {
 interface Path {
   oldPos: number;
   lastComponent: DraftChangeObject | undefined
+}
+
+/**
+ * Bookkeeping for the "cut the common prefix + discard tokens unique to one side" optimisation
+ * (see buildDiscardPlan). The maximal common prefix is cut off first; what remains of each input
+ * is its rump. The occurrence scan only ever looks at the rump, and tokens that occur (after
+ * normalization) on only one side of the rump can never be matched, so they are dropped and the
+ * main Myers algorithm loop runs on the remaining skeleton only. This records the cut and the
+ * skeleton plus everything needed to reinstate the dropped tokens afterwards.
+ */
+interface DiscardPlan<TokenT> {
+  /** Length of the maximal common prefix, cut before diffing and reinstated at the front of the
+   * output afterwards. The common suffix is deliberately not cut - see the comment at the cut
+   * in buildDiscardPlan. */
+  prefixLen: number;
+  discard: {
+    /** Normalized forms of the skeleton tokens; the main loop compares these. */
+    oldSkNorm: TokenT[];
+    newSkNorm: TokenT[];
+    /** For each skeleton token, its index in the input it came from. Strictly
+     * increasing. */
+    oldSkToOrig: number[];
+    newSkToOrig: number[];
+    /** How many tokens were dropped from each side's rump. */
+    discardedOld: number;
+    discardedNew: number;
+  };
 }
 
 export default class Diff<
@@ -81,7 +109,40 @@ export default class Diff<
     options: AllDiffOptions & Partial<TimeoutOption> & Partial<MaxEditLengthOption>,
     callback: DiffCallbackAbortable<ValueT> | DiffCallbackNonabortable<ValueT> | undefined
   ): ChangeObject<ValueT>[] | undefined {
-    const done = (value: ChangeObject<ValueT>[]) => {
+    const done = (lastComponent: DraftChangeObject | undefined) => {
+      // The main Myers algorithm loop (henceforth "the main loop", implemented below via repeated
+      // calls to execEditLength) produced components for the skeleton of the rump only (the rump
+      // being each input minus its cut common prefix, and the skeleton the rump minus its dropped
+      // tokens), as a back-to-front linked list. Walk it into an array in output order (detaching
+      // the links as we go, so the components end up as plain objects), then reinstate the dropped
+      // tokens and the cut prefix at the array level, before buildValues (which slices the
+      // *original* token arrays by component count).
+      let components: DraftChangeObject[] = [];
+      for (let component = lastComponent; component;) {
+        const previous = component.previousComponent;
+        delete component.previousComponent;
+        components.push(component);
+        component = previous;
+      }
+      components.reverse();
+
+      if (plan) {
+        components = this.expandDiscarded(components, plan, options);
+      }
+
+      // The prefix is maximal, so after dropped tokens are reinstated the remaining components
+      // are either empty or begin with an edit, never an equal run.
+      if (prefixLen > 0) {
+        const prefixComponents = options.oneChangePerToken
+          ? Array.from(
+              { length: prefixLen },
+              () => ({ added: false, removed: false, count: 1 })
+            )
+          : [{added: false, removed: false, count: prefixLen}];
+        components = prefixComponents.concat(components);
+      }
+
+      let value = this.buildValues(components, newTokens, oldTokens);
       value = this.postProcess(value, options);
       if (callback) {
         enqueueTask(function() { callback(value); });
@@ -91,9 +152,8 @@ export default class Diff<
       }
     };
 
-    const newLen = newTokens.length, oldLen = oldTokens.length;
     let editLength = 1;
-    let maxEditLength = newLen + oldLen;
+    let maxEditLength = oldTokens.length + newTokens.length;
     if(options.maxEditLength != null) {
       maxEditLength = Math.min(maxEditLength, options.maxEditLength);
     }
@@ -102,16 +162,52 @@ export default class Diff<
 
     // Tokens are compared in normalized form, but the returned change objects are built from the
     // original tokens.
-    const oldNormalized = oldTokens.map(token => this.normalizeToken(token, options)),
-          newNormalized = newTokens.map(token => this.normalizeToken(token, options));
+    const oldNormalizedAll = oldTokens.map(token => this.normalizeToken(token, options)),
+          newNormalizedAll = newTokens.map(token => this.normalizeToken(token, options));
+
+    // A token that occurs (post-normalization) on only one side must be an insertion or a
+    // deletion: no common subsequence can contain it, since every token of a common
+    // subsequence occurs on both sides. Dropping such tokens before diffing therefore leaves
+    // every possible match intact while shrinking the N and the D of the O(ND) main loop; the
+    // dropped tokens are reinstated afterwards. The maximal common prefix is cut first so that
+    // the occurrence scan only has to look at the part that changed - the unoptimised algorithm
+    // consumes a common prefix in linear time anyway, so cutting it is not itself a speedup.
+    // The common suffix is deliberately left in place - see the comment at the cut in
+    // buildDiscardPlan.
+    const plan = this.buildDiscardPlan(
+      oldTokens, newTokens, oldNormalizedAll, newNormalizedAll, options);
+
+    // So long as we were able to generate a `plan`, the main loop then runs on the skeleton.
+    // All lengths from here on are skeleton lengths.
+    const prefixLen = plan ? plan.prefixLen : 0;
+    const oldNormalized = plan
+      ? (plan.discard.oldSkNorm)
+      : oldNormalizedAll;
+    const newNormalized = plan
+      ? (plan.discard.newSkNorm)
+      : newNormalizedAll;
+    const newLen = newNormalized.length, oldLen = oldNormalized.length;
+
+    if (plan) {
+      // The dropped tokens (representing guaranteed insertions or deletions) cost one edit each:
+      maxEditLength -= plan.discard.discardedOld + plan.discard.discardedNew;
+    }
+
+    // If the discard step has ALREADY used our full quota of edits - or if the maxEditLength
+    // provided by the caller was negative, for some reason - then abort immediately:
+    if (maxEditLength < 0) {
+      if (callback) {
+        enqueueTask(function() { (callback as DiffCallbackAbortable<ValueT>)(undefined); });
+      }
+      return undefined;
+    }
 
     // Seed editLength = 0, i.e. the content starts with the same values
     const initialPath: Path = { oldPos: -1, lastComponent: undefined };
     let newPos = this.extractCommon(initialPath, newNormalized, oldNormalized, 0, options);
     if (initialPath.oldPos + 1 >= oldLen && newPos + 1 >= newLen) {
-      // The texts are identical (per the definition of "identical" implied by
-      // tokenize, normalizeToken, and equals).
-      return done(this.buildValues(initialPath.lastComponent, newTokens, oldTokens));
+      // The main loop's inputs are unchanged; the full inputs differ only by dropped tokens.
+      return done(initialPath.lastComponent);
     }
 
     // bestPath[offset + k] holds the furthest-reaching path on diagonal k = oldPos - newPos.
@@ -196,7 +292,7 @@ export default class Diff<
 
         if (basePath.oldPos + 1 >= oldLen && newPos + 1 >= newLen) {
           // If we have hit the end of both strings, then we are done
-          return done(this.buildValues(basePath.lastComponent, newTokens, oldTokens)) || true;
+          return done(basePath.lastComponent) || true;
         } else {
           bestPath[offset + k] = basePath;
           if (basePath.oldPos + 1 >= oldLen) {
@@ -310,6 +406,227 @@ export default class Diff<
     return token;
   }
 
+  /**
+   * Builds a DiscardPlan by first cutting the maximal common prefix, then collecting the distinct
+   * (normalized) token values on both sides of the rump and dropping every token whose value
+   * does not occur on the other side, unless a custom comparator was passed or equals was
+   * overridden. NaN is a special case that is dropped.
+   *
+   * (Note that our default equals() method just uses `===`, which is ALMOST an equivalence
+   * relation except when one operand is NaN, in which case it always returns false, and is also
+   * identical to the notion of equality used by `Set`s for all values except NaN. Thus under our
+   * default notion of token equality, NaN tokens are never equal to anything, including other NaN
+   * tokens, so ALWAYS represent insertions or deletions. Really this is a fairly silly special
+   * case that is unlike to come up, but we handle it just in case somebody calls diffArrays with
+   * an array with NaN in it.)
+   *
+   * Returns undefined - and leaves the caller running the plain, unoptimised algorithm - if a
+   * custom `comparator` was passed or `equals` is overridden by a subclass, since then we can't
+   * collect each side's items in a Set to determine which items are unique to one side (as the
+   * set's notion of equality may differ from the comparator's).
+   */
+  private buildDiscardPlan(
+    oldTokens: TokenT[],
+    newTokens: TokenT[],
+    oldNormalized: TokenT[],
+    newNormalized: TokenT[],
+    options: AllDiffOptions
+  ): DiscardPlan<TokenT> | undefined {
+    if (options.comparator) {
+      return undefined;
+    }
+    if (this.equals !== Diff.prototype.equals) {
+      return undefined;
+    }
+
+    // Cut the maximal common prefix, so that the occurrence scan below only looks at the part
+    // that changed after it. The comparison here is the same one the main loop's seed path uses
+    // to consume the prefix, so this cuts exactly the unoptimised algorithm's first equal run.
+    // Note that the common *suffix* cannot be cut the same way: the unoptimised algorithm's final
+    // equal run is whatever its chosen alignment matches last, which is not necessarily the
+    // maximal common suffix (e.g. diffChars('aa', 'ba') produces [insert 'b'][equal 'a']
+    // [delete 'a'], matching the old leading 'a' against the new trailing 'a' and deleting the
+    // old trailing 'a' - cutting the suffix would force [delete 'a'][insert 'b'][equal 'a']
+    // instead), so forcing the suffix to the ends would change which minimal edit script gets
+    // picked.
+    const minLen = Math.min(oldNormalized.length, newNormalized.length);
+    let prefixLen = 0;
+    while (prefixLen < minLen && oldNormalized[prefixLen] === newNormalized[prefixLen]) {
+      prefixLen++;
+    }
+
+    // The values occurring anywhere in each side's rump; a rump token whose value is absent from
+    // the other side's set is dropped.
+    const oldValues = new Set<TokenT>();
+    for (let i = prefixLen; i < oldNormalized.length; i++) {
+      oldValues.add(oldNormalized[i]);
+    }
+    const newValues = new Set<TokenT>();
+    for (let i = prefixLen; i < newNormalized.length; i++) {
+      newValues.add(newNormalized[i]);
+    }
+
+    // Set equality agrees with === except for NaN, which never matches and must be dropped even
+    // if it occurs on both sides. Remember where each retained token sat in its input.
+    function buildSkeleton(norm: TokenT[], otherValues: Set<TokenT>) {
+      const skNorm: TokenT[] = [];
+      const skToOrig: number[] = [];
+      for (let i = prefixLen; i < norm.length; i++) {
+        if (!Number.isNaN(norm[i]) && otherValues.has(norm[i])) {
+          skNorm.push(norm[i]);
+          skToOrig.push(i);
+        }
+      }
+      return {skNorm, skToOrig};
+    }
+    const oldS = buildSkeleton(oldNormalized, newValues);
+    const newS = buildSkeleton(newNormalized, oldValues);
+    return {
+      prefixLen,
+      discard: {
+        oldSkNorm: oldS.skNorm,
+        newSkNorm: newS.skNorm,
+        oldSkToOrig: oldS.skToOrig,
+        newSkToOrig: newS.skToOrig,
+        discardedOld: oldNormalized.length - prefixLen - oldS.skNorm.length,
+        discardedNew: newNormalized.length - prefixLen - newS.skNorm.length
+      }
+    };
+  }
+
+  /**
+   * Reinstates the tokens dropped by buildDiscardPlan into the main loop's finished skeleton
+   * components, transforming them into the components the unoptimised algorithm produces for the
+   * full (prefix-cut) inputs. Both `components` and the return value are in output order.
+   *
+   * Components come in two kinds: equal components, and runs of edits (removals/insertions)
+   * between them. Two facts make the reinstatement simple:
+   *
+   * - Within one run of edits, the unoptimised algorithm always emits all removals before all
+   *   insertions, merged into at most one removal and one insertion component (addToPath merges
+   *   consecutive edits of the same kind, and the main loop's tie-breaking never places an
+   *   insertion before a removal within a run - the output contract the diff functions have had
+   *   since #439). A run is therefore fully described by two counts: how many old and how many
+   *   new tokens it consumes.
+   * - Every run of edits corresponds to one contiguous slice of the old token array and one of
+   *   the new token array (the equal components and the runs partition both arrays in order), so
+   *   buildValues can reconstruct the values from the counts alone.
+   *
+   * The skeleton's own edit runs (and the dropped tokens that belong to them, plus dropped tokens
+   * wedged *inside* a skeleton equal component's span, which split it) therefore just accumulate
+   * into the counts of the run they fall in.
+   */
+  private expandDiscarded(
+    components: DraftChangeObject[],
+    plan: DiscardPlan<TokenT>,
+    options: AllDiffOptions
+  ): DraftChangeObject[] {
+    const {prefixLen, discard} = plan;
+    // Index one past the last token of each side's rump, i.e. of its input.
+    const endOld = prefixLen + discard.discardedOld + discard.oldSkNorm.length;
+    const endNew = prefixLen + discard.discardedNew + discard.newSkNorm.length;
+    const out: DraftChangeObject[] = [];
+    const oneChangePerToken = !!options.oneChangePerToken;
+    function pushEqual(count: number) {
+      if (oneChangePerToken) {
+        for (let i = 0; i < count; i++) {
+          out.push({added: false, removed: false, count: 1});
+        }
+      } else {
+        out.push({added: false, removed: false, count});
+      }
+    }
+    // Counts of old/new tokens consumed by the gap (run of edits) since the last equal
+    // component.
+    let gapRemoved = 0;
+    let gapAdded = 0;
+    function flushGap() {
+      if (oneChangePerToken) {
+        for (let i = 0; i < gapRemoved; i++) {
+          out.push({added: false, removed: true, count: 1});
+        }
+        for (let i = 0; i < gapAdded; i++) {
+          out.push({added: true, removed: false, count: 1});
+        }
+      } else {
+        if (gapRemoved) {
+          out.push({added: false, removed: true, count: gapRemoved});
+        }
+        if (gapAdded) {
+          out.push({added: true, removed: false, count: gapAdded});
+        }
+      }
+      gapRemoved = 0;
+      gapAdded = 0;
+    }
+
+    let skOld = 0, skNew = 0; // Next skeleton index unconsumed on each side.
+    let oldPtr = prefixLen, newPtr = prefixLen; // Next input index not yet consumed.
+    for (const component of components) {
+      if (component.added) {
+        // The whole slice of the new array this run of insertions covers - leading dropped tokens,
+        // the inserted skeleton tokens, and dropped tokens wedged between them - is one insertion
+        // run in the output (the unoptimised algorithm, too, deletes/inserts whole slices).
+        const last = discard.newSkToOrig[skNew + component.count - 1];
+        gapAdded += last + 1 - newPtr;
+        newPtr = last + 1;
+        skNew += component.count;
+      } else if (component.removed) {
+        const last = discard.oldSkToOrig[skOld + component.count - 1];
+        gapRemoved += last + 1 - oldPtr;
+        oldPtr = last + 1;
+        skOld += component.count;
+      } else {
+        // Equal component. Dropped tokens before it belong to the run that is now over; dropped
+        // tokens wedged between its own skeleton tokens split it, each split ending a run.
+        const enterOld = discard.oldSkToOrig[skOld];
+        if (enterOld > oldPtr) {
+          gapRemoved += enterOld - oldPtr;
+        }
+        const enterNew = discard.newSkToOrig[skNew];
+        if (enterNew > newPtr) {
+          gapAdded += enterNew - newPtr;
+        }
+        flushGap();
+        // Walk the component's tokens (offset j from its start on each side), splitting at every
+        // point where either side's input indices are not contiguous - i.e. where dropped tokens
+        // are wedged between two matched tokens.
+        let segmentStart = 0;
+        for (let j = 1; j <= component.count; j++) {
+          const atEnd = j === component.count;
+          const oldGap = !atEnd
+            && discard.oldSkToOrig[skOld + j] > discard.oldSkToOrig[skOld + j - 1] + 1;
+          const newGap = !atEnd
+            && discard.newSkToOrig[skNew + j] > discard.newSkToOrig[skNew + j - 1] + 1;
+          if (atEnd || oldGap || newGap) {
+            pushEqual(j - segmentStart);
+            if (!atEnd) {
+              if (oldGap) {
+                gapRemoved += discard.oldSkToOrig[skOld + j]
+                  - discard.oldSkToOrig[skOld + j - 1] - 1;
+              }
+              if (newGap) {
+                gapAdded += discard.newSkToOrig[skNew + j]
+                  - discard.newSkToOrig[skNew + j - 1] - 1;
+              }
+              flushGap();
+              segmentStart = j;
+            }
+          }
+        }
+        oldPtr = discard.oldSkToOrig[skOld + component.count - 1] + 1;
+        newPtr = discard.newSkToOrig[skNew + component.count - 1] + 1;
+        skOld += component.count;
+        skNew += component.count;
+      }
+    }
+    // Trailing dropped tokens form the final run.
+    gapRemoved += endOld - oldPtr;
+    gapAdded += endNew - newPtr;
+    flushGap();
+    return out;
+  }
+
   removeEmpty(array: TokenT[]): TokenT[] {
     const ret: TokenT[] = [];
     for (let i = 0; i < array.length; i++) {
@@ -351,22 +668,12 @@ export default class Diff<
   }
 
   private buildValues(
-    lastComponent: DraftChangeObject | undefined,
+    components: DraftChangeObject[],
     newTokens: TokenT[],
     oldTokens: TokenT[]
   ): ChangeObject<ValueT>[] {
-    // First we convert our linked list of components in reverse order to an
-    // array in the right order:
-    const components: DraftChangeObject[] = [];
-    let nextComponent;
-    while (lastComponent) {
-      components.push(lastComponent);
-      nextComponent = lastComponent.previousComponent;
-      delete lastComponent.previousComponent;
-      lastComponent = nextComponent;
-    }
-    components.reverse();
-
+    // The components arrive in output order, covering the full inputs (the dropped tokens and the
+    // cut prefix have already been reinstated), so walking them in order walks both token arrays.
     const componentLen = components.length;
     let componentPos = 0,
         newPos = 0,
