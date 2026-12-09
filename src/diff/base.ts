@@ -165,10 +165,11 @@ export default class Diff<
     const oldNormalizedAll = oldTokens.map(token => this.normalizeToken(token, options)),
           newNormalizedAll = newTokens.map(token => this.normalizeToken(token, options));
 
-    // A token that occurs (post-normalization) on only one side, or is NaN, must be an insertion
-    // or a deletion: no common subsequence can contain it. Dropping such tokens before diffing
-    // therefore leaves every possible match intact while shrinking the N and the D of the O(ND)
-    // main loop; the dropped tokens are reinstated afterwards. The maximal common prefix is cut first so that
+    // A token that occurs (post-normalization) on only one side must be an insertion or a
+    // deletion: no common subsequence can contain it, since every token of a common
+    // subsequence occurs on both sides. Dropping such tokens before diffing therefore leaves
+    // every possible match intact while shrinking the N and the D of the O(ND) main loop; the
+    // dropped tokens are reinstated afterwards. The maximal common prefix is cut first so that
     // the occurrence scan only has to look at the part that changed - the unoptimised algorithm
     // consumes a common prefix in linear time anyway, so cutting it is not itself a speedup.
     // The common suffix is deliberately left in place - see the comment at the cut in
