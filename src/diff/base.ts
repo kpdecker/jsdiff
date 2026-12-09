@@ -154,9 +154,6 @@ export default class Diff<
     };
 
     let editLength = 1;
-    // The default limit is the total token count of the *full* inputs (not of the skeleton the
-    // main loop ends up running on, whose length is only known later) - it must stay loose
-    // enough that no diff can hit it.
     let maxEditLength = oldTokens.length + newTokens.length;
     if(options.maxEditLength != null) {
       maxEditLength = Math.min(maxEditLength, options.maxEditLength);
