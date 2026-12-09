@@ -413,7 +413,8 @@ export default class Diff<
    * overridden. NaN is a special case that is dropped.
    *
    * (Note that our default equals() method just uses `===`, which is ALMOST an equivalence
-   * relation except when one operand is NaN, in which case it always returns false. Thus under our
+   * relation except when one operand is NaN, in which case it always returns false, and is also
+   * identical to the notion of equality used by `Set`s for all values except NaN. Thus under our
    * default notion of token equality, NaN tokens are never equal to anything, including other NaN
    * tokens, so ALWAYS represent insertions or deletions. Really this is a fairly silly special
    * case that is unlike to come up, but we handle it just in case somebody calls diffArrays with
