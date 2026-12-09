@@ -495,26 +495,8 @@ export default class Diff<
   }
 
   /**
-   * Reinstates the tokens dropped by buildDiscardPlan into the main loop's finished skeleton
-   * components, transforming them into the components the unoptimised algorithm produces for the
-   * full (prefix-cut) inputs. Both `components` and the return value are in output order.
-   *
-   * Components come in two kinds: equal components, and runs of edits (removals/insertions)
-   * between them. Two facts make the reinstatement simple:
-   *
-   * - Within one run of edits, the unoptimised algorithm always emits all removals before all
-   *   insertions, merged into at most one removal and one insertion component (addToPath merges
-   *   consecutive edits of the same kind, and the main loop's tie-breaking never places an
-   *   insertion before a removal within a run - the output contract the diff functions have had
-   *   since #439). A run is therefore fully described by two counts: how many old and how many
-   *   new tokens it consumes.
-   * - Every run of edits corresponds to one contiguous slice of the old token array and one of
-   *   the new token array (the equal components and the runs partition both arrays in order), so
-   *   buildValues can reconstruct the values from the counts alone.
-   *
-   * The skeleton's own edit runs (and the dropped tokens that belong to them, plus dropped tokens
-   * wedged *inside* a skeleton equal component's span, which split it) therefore just accumulate
-   * into the counts of the run they fall in.
+   * Reinstates the tokens dropped by buildDiscardPlan into the main loop's output.
+   * Both `components` and the return value are in output order.
    */
   private expandDiscarded(
     components: DraftChangeObject[],
@@ -522,7 +504,7 @@ export default class Diff<
     options: AllDiffOptions
   ): DraftChangeObject[] {
     const {prefixLen, discard} = plan;
-    // Index one past the last token of each side's rump, i.e. of its input.
+    // One past the final index of the input:
     const endOld = prefixLen + discard.discardedOld + discard.oldSkNorm.length;
     const endNew = prefixLen + discard.discardedNew + discard.newSkNorm.length;
     const out: DraftChangeObject[] = [];
