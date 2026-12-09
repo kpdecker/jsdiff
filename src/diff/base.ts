@@ -409,11 +409,20 @@ export default class Diff<
   /**
    * Builds a DiscardPlan by first cutting the maximal common prefix, then collecting the distinct
    * (normalized) token values on both sides of the rump and dropping every token whose value
-   * does not occur on the other side, as well as NaN (which cannot match even another NaN).
+   * does not occur on the other side, unless a custom comparator was passed or equals was
+   * overridden. NaN is a special case that is dropped.
+   *
+   * (Note that our default equals() method just uses `===`, which is ALMOST an equivalence
+   * relation except when one operand is NaN, in which case it always returns false. Thus under our
+   * default notion of token equality, NaN tokens are never equal to anything, including other NaN
+   * tokens, so ALWAYS represent insertions or deletions. Really this is a fairly silly special
+   * case that is unlike to come up, but we handle it just in case somebody calls diffArrays with
+   * an array with NaN in it.)
+   *
    * Returns undefined - and leaves the caller running the plain, unoptimised algorithm - if a
-   * custom `comparator` was passed or `equals` is overridden by a subclass: either way the loop
-   * may consider two tokens equal that have different normalized values, which the value-based
-   * scan would then wrongly drop.
+   * custom `comparator` was passed or `equals` is overridden by a subclass, since then we can't
+   * collect each side's items in a Set to determine which items are unique to one side (as the
+   * set's notion of equality may differ from the comparator's).
    */
   private buildDiscardPlan(
     oldTokens: TokenT[],
