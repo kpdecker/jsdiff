@@ -27,10 +27,9 @@ interface Path {
  * Bookkeeping for the "cut the common prefix + discard tokens unique to one side" optimisation
  * (see buildDiscardPlan). The maximal common prefix is cut off first; what remains of each input
  * is its rump. The occurrence scan only ever looks at the rump, and tokens that occur (after
- * normalization) on only one side of the rump can never be matched, so they are dropped and the
- * main Myers algorithm loop runs on the remaining skeleton only. This records the cut and the
- * skeleton plus everything needed to reinstate the dropped tokens afterwards. All token values in
- * here are strings - see the string-only guard in buildDiscardPlan.
+ * normalization) on only one side of the rump, as well as NaN, can never be matched. They are
+ * dropped and the main Myers algorithm loop runs on the remaining skeleton only. This records the
+ * cut and the skeleton plus everything needed to reinstate the dropped tokens afterwards.
  */
 interface DiscardPlan<TokenT> {
   /** Length of the maximal common prefix, cut before diffing and reinstated at the front of the
@@ -39,8 +38,8 @@ interface DiscardPlan<TokenT> {
   prefixLen: number;
   discard: {
     /** Normalized forms of the skeleton tokens; the main loop compares these. */
-    oldSkNorm: string[] & TokenT[];
-    newSkNorm: string[] & TokenT[];
+    oldSkNorm: TokenT[];
+    newSkNorm: TokenT[];
     /** For each skeleton token, its index in the input it came from. Strictly
      * increasing. */
     oldSkToOrig: number[];
@@ -166,11 +165,10 @@ export default class Diff<
     const oldNormalizedAll = oldTokens.map(token => this.normalizeToken(token, options)),
           newNormalizedAll = newTokens.map(token => this.normalizeToken(token, options));
 
-    // A token that occurs (post-normalization) on only one side must be an insertion or a
-    // deletion: no common subsequence can contain it, since every token of a common
-    // subsequence occurs on both sides. Dropping such tokens before diffing therefore leaves
-    // every possible match intact while shrinking the N and the D of the O(ND) main loop; the
-    // dropped tokens are reinstated afterwards. The maximal common prefix is cut first so that
+    // A token that occurs (post-normalization) on only one side, or is NaN, must be an insertion
+    // or a deletion: no common subsequence can contain it. Dropping such tokens before diffing
+    // therefore leaves every possible match intact while shrinking the N and the D of the O(ND)
+    // main loop; the dropped tokens are reinstated afterwards. The maximal common prefix is cut first so that
     // the occurrence scan only has to look at the part that changed - the unoptimised algorithm
     // consumes a common prefix in linear time anyway, so cutting it is not itself a speedup.
     // The common suffix is deliberately left in place - see the comment at the cut in
@@ -410,14 +408,11 @@ export default class Diff<
   /**
    * Builds a DiscardPlan by first cutting the maximal common prefix, then collecting the distinct
    * (normalized) token values on both sides of the rump and dropping every token whose value
-   * does not occur on the other side. Returns undefined - and leaves the caller running the
-   * plain, unoptimised algorithm - whenever the optimisation cannot safely be applied:
-   *
-   * - a custom `comparator` was passed, or `equals` is overridden by a subclass: either way the
-   *   loop may consider two tokens equal that have different normalized values, which the
-   *   value-based scan would then wrongly drop;
-   * - any normalized token is not a string: a Set would treat NaN as occurring on both sides,
-   *   unlike the `===` that `equals` uses.
+   * does not occur on the other side, as well as NaN (which cannot match even another NaN).
+   * Returns undefined - and leaves the caller running the plain, unoptimised algorithm - if a
+   * custom `comparator` was passed or `equals` is overridden by a subclass: either way the loop
+   * may consider two tokens equal that have different normalized values, which the value-based
+   * scan would then wrongly drop.
    */
   private buildDiscardPlan(
     oldTokens: TokenT[],
@@ -432,18 +427,8 @@ export default class Diff<
     if (this.equals !== Diff.prototype.equals) {
       return undefined;
     }
-    for (let i = 0; i < oldNormalized.length; i++) {
-      if (typeof oldNormalized[i] !== 'string') {
-        return undefined;
-      }
-    }
-    for (let i = 0; i < newNormalized.length; i++) {
-      if (typeof newNormalized[i] !== 'string') {
-        return undefined;
-      }
-    }
-    const oldNorm = oldNormalized as string[];
-    const newNorm = newNormalized as string[];
+    const oldNorm = oldNormalized;
+    const newNorm = newNormalized;
 
     // Cut the maximal common prefix, so that the occurrence scan below only looks at the part
     // that changed after it. The comparison here is the same one the main loop's seed path uses
@@ -463,22 +448,22 @@ export default class Diff<
 
     // The values occurring anywhere in each side's rump; a rump token whose value is absent from
     // the other side's set is dropped.
-    const oldValues = new Set<string>();
+    const oldValues = new Set<TokenT>();
     for (let i = prefixLen; i < oldNorm.length; i++) {
       oldValues.add(oldNorm[i]);
     }
-    const newValues = new Set<string>();
+    const newValues = new Set<TokenT>();
     for (let i = prefixLen; i < newNorm.length; i++) {
       newValues.add(newNorm[i]);
     }
 
-    // The skeleton keeps each rump token whose value occurs on the other side, and remembers
-    // where it sat in its input.
-    function buildSkeleton(norm: string[], otherValues: Set<string>) {
-      const skNorm: string[] = [];
+    // Set equality agrees with === except for NaN, which never matches and must be dropped even
+    // if it occurs on both sides. Remember where each retained token sat in its input.
+    function buildSkeleton(norm: TokenT[], otherValues: Set<TokenT>) {
+      const skNorm: TokenT[] = [];
       const skToOrig: number[] = [];
       for (let i = prefixLen; i < norm.length; i++) {
-        if (otherValues.has(norm[i])) {
+        if (!Number.isNaN(norm[i]) && otherValues.has(norm[i])) {
           skNorm.push(norm[i]);
           skToOrig.push(i);
         }
@@ -490,8 +475,8 @@ export default class Diff<
     return {
       prefixLen,
       discard: {
-        oldSkNorm: oldS.skNorm as string[] & TokenT[],
-        newSkNorm: newS.skNorm as string[] & TokenT[],
+        oldSkNorm: oldS.skNorm,
+        newSkNorm: newS.skNorm,
         oldSkToOrig: oldS.skToOrig,
         newSkToOrig: newS.skToOrig,
         discardedOld: oldNorm.length - prefixLen - oldS.skNorm.length,
