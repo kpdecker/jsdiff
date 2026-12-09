@@ -32,15 +32,15 @@ interface Path {
  * skeleton plus everything needed to reinstate the dropped tokens afterwards. All token values in
  * here are strings - see the string-only guard in buildDiscardPlan.
  */
-interface DiscardPlan {
+interface DiscardPlan<TokenT> {
   /** Length of the maximal common prefix, cut before diffing and reinstated at the front of the
    * output afterwards. The common suffix is deliberately not cut - see the comment at the cut
    * in buildDiscardPlan. */
   prefixLen: number;
   discard: {
     /** Normalized forms of the skeleton tokens; the main loop compares these. */
-    oldSkNorm: string[];
-    newSkNorm: string[];
+    oldSkNorm: string[] & TokenT[];
+    newSkNorm: string[] & TokenT[];
     /** For each skeleton token, its index in the input it came from. Strictly
      * increasing. */
     oldSkToOrig: number[];
@@ -178,17 +178,14 @@ export default class Diff<
     const plan = this.buildDiscardPlan(
       oldTokens, newTokens, oldNormalizedAll, newNormalizedAll, options);
 
-    // The main loop runs on the skeleton, or on the full normalized arrays when the guards rule
-    // the optimisation out and no plan was built; all lengths from here on are main-loop
-    // lengths. The skeleton's normalized tokens are recorded as strings in the plan (see the
-    // string-only guard in buildDiscardPlan), but the main loop consumes them as TokenT like any
-    // other normalized array.
+    // So long as we were able to generate a `plan`, the main loop then runs on the skeleton.
+    // All lengths from here on are skeleton lengths.
     const prefixLen = plan ? plan.prefixLen : 0;
     const oldNormalized = plan
-      ? (plan.discard.oldSkNorm as unknown as TokenT[])
+      ? (plan.discard.oldSkNorm)
       : oldNormalizedAll;
     const newNormalized = plan
-      ? (plan.discard.newSkNorm as unknown as TokenT[])
+      ? (plan.discard.newSkNorm)
       : newNormalizedAll;
     const newLen = newNormalized.length, oldLen = oldNormalized.length;
 
@@ -430,7 +427,7 @@ export default class Diff<
     oldNormalized: TokenT[],
     newNormalized: TokenT[],
     options: AllDiffOptions
-  ): DiscardPlan | undefined {
+  ): DiscardPlan<TokenT> | undefined {
     if (options.comparator) {
       return undefined;
     }
@@ -495,8 +492,8 @@ export default class Diff<
     return {
       prefixLen,
       discard: {
-        oldSkNorm: oldS.skNorm,
-        newSkNorm: newS.skNorm,
+        oldSkNorm: oldS.skNorm as string[] & TokenT[],
+        newSkNorm: newS.skNorm as string[] & TokenT[],
         oldSkToOrig: oldS.skToOrig,
         newSkToOrig: newS.skToOrig,
         discardedOld: oldNorm.length - prefixLen - oldS.skNorm.length,
@@ -529,7 +526,7 @@ export default class Diff<
    */
   private expandDiscarded(
     components: DraftChangeObject[],
-    plan: DiscardPlan,
+    plan: DiscardPlan<TokenT>,
     options: AllDiffOptions
   ): DraftChangeObject[] {
     const {prefixLen, discard} = plan;
