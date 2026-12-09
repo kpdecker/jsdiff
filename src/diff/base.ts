@@ -437,8 +437,6 @@ export default class Diff<
     if (this.equals !== Diff.prototype.equals) {
       return undefined;
     }
-    const oldNorm = oldNormalized;
-    const newNorm = newNormalized;
 
     // Cut the maximal common prefix, so that the occurrence scan below only looks at the part
     // that changed after it. The comparison here is the same one the main loop's seed path uses
@@ -450,21 +448,21 @@ export default class Diff<
     // old trailing 'a' - cutting the suffix would force [delete 'a'][insert 'b'][equal 'a']
     // instead), so forcing the suffix to the ends would change which minimal edit script gets
     // picked.
-    const minLen = Math.min(oldNorm.length, newNorm.length);
+    const minLen = Math.min(oldNormalized.length, newNormalized.length);
     let prefixLen = 0;
-    while (prefixLen < minLen && oldNorm[prefixLen] === newNorm[prefixLen]) {
+    while (prefixLen < minLen && oldNormalized[prefixLen] === newNormalized[prefixLen]) {
       prefixLen++;
     }
 
     // The values occurring anywhere in each side's rump; a rump token whose value is absent from
     // the other side's set is dropped.
     const oldValues = new Set<TokenT>();
-    for (let i = prefixLen; i < oldNorm.length; i++) {
-      oldValues.add(oldNorm[i]);
+    for (let i = prefixLen; i < oldNormalized.length; i++) {
+      oldValues.add(oldNormalized[i]);
     }
     const newValues = new Set<TokenT>();
-    for (let i = prefixLen; i < newNorm.length; i++) {
-      newValues.add(newNorm[i]);
+    for (let i = prefixLen; i < newNormalized.length; i++) {
+      newValues.add(newNormalized[i]);
     }
 
     // Set equality agrees with === except for NaN, which never matches and must be dropped even
@@ -480,8 +478,8 @@ export default class Diff<
       }
       return {skNorm, skToOrig};
     }
-    const oldS = buildSkeleton(oldNorm, newValues);
-    const newS = buildSkeleton(newNorm, oldValues);
+    const oldS = buildSkeleton(oldNormalized, newValues);
+    const newS = buildSkeleton(newNormalized, oldValues);
     return {
       prefixLen,
       discard: {
@@ -489,8 +487,8 @@ export default class Diff<
         newSkNorm: newS.skNorm,
         oldSkToOrig: oldS.skToOrig,
         newSkToOrig: newS.skToOrig,
-        discardedOld: oldNorm.length - prefixLen - oldS.skNorm.length,
-        discardedNew: newNorm.length - prefixLen - newS.skNorm.length
+        discardedOld: oldNormalized.length - prefixLen - oldS.skNorm.length,
+        discardedNew: newNormalized.length - prefixLen - newS.skNorm.length
       }
     };
   }
