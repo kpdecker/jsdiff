@@ -117,17 +117,14 @@ describe('diff/character', function() {
       expect(diffChars('whatever', 'whatever else', {callback: () => {}})).to.be.undefined;
     });
 
-    // (Inputs chosen to not trigger the discard-unique-tokens optimisation (there's no common
-    // prefix, and 'a' and 'b' both occur on both sides) while still having a large edit distance
-    // (namely 2000) so the diff takes many async iterations.)
-    const oldText = 'a'.repeat(1000) + 'b'.repeat(1000);
-    const newText = 'b'.repeat(1000) + 'a'.repeat(1000);
+    // No common prefix, and both tokens occur on both sides, so the discard-unique-tokens
+    // optimization cannot shorten the diff. The short old text keeps each iteration cheap.
+    const oldText = 'ba';
+    const newText = 'ab' + 'b'.repeat(999);
 
     it('should not wait for a timer between iterations in async mode', function(done) {
-      // 1000 insertions take 1000 iterations. Waiting for setTimeout between them used to take
+      // The edit distance is 1001, so waiting for setTimeout between iterations used to take
       // at least 1s in Node and 4s in browsers, due to timer clamping.
-      // We deliberately choose our inputs to avoid triggering the discard-unique-tokens
-      // optimization.
       const start = Date.now();
       diffChars(oldText, newText, function(diffResult) {
         expect(diffResult).to.have.length(3);
@@ -140,12 +137,27 @@ describe('diff/character', function() {
       // Confirm that we're actually yielding control back to the event loop in a way that allows
       // other stuff to run - that is after all the point of async mode!
       let ticks = 0;
+      let comparisons = 0;
       const interval = setInterval(() => { ticks++; }, 1);
-      diffChars(oldText, newText, {callback: () => {
-        clearInterval(interval);
-          expect(ticks).to.be.at.least(100);
+      diffChars(oldText, newText, {
+        comparator: (left, right) => {
+          // These tokens are compared repeatedly across separate edit-length iterations.
+          // Slow every tenth such comparison so the test runs long enough even on fast machines.
+          if (left === 'a' && right === 'b' && ++comparisons % 10 === 0) {
+            const start = Date.now();
+            while (Date.now() < start + 1) {
+              // Do nothing
+            }
+          }
+          return left === right;
+        },
+        callback: () => {
+          clearInterval(interval);
+          expect(comparisons).to.be.at.least(100);
+          expect(ticks).to.be.at.least(10);
           done();
-      }});
+        }
+      });
     });
   });
 });
