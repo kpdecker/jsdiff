@@ -52,6 +52,23 @@ const extendedWordChars = 'a-zA-Z0-9_\\u{AD}\\u{C0}-\\u{D6}\\u{D8}-\\u{F6}\\u{F8
 const tokenizeIncludingWhitespace = new RegExp(`[${extendedWordChars}]+|\\s+|[^${extendedWordChars}]`, 'ug');
 
 
+// Leading whitespace of a token, using the segmenter's notion of whitespace
+// when a segmenter is given. That differs from /^\s*/ in two cases: a segmenter
+// attaches diacritics after whitespace to it (see #664), and it keeps U+202F and
+// U+FEFF inside a word, so `leadingAndTrailingWs` counts such a word segment as
+// whitespace. Segmenting every token is expensive, so only ask the segmenter
+// when one of those cases is possible.
+function stripLeadingWs(token: string, segmenter?: Intl.Segmenter): string {
+  const ws = leadingWs(token);
+  if (
+    segmenter &&
+    ((/[\u202f\ufeff]/).test(token) || (/^[\p{M}\p{Cf}\p{Lm}\p{Sk}]/u).test(token.substring(ws.length)))
+  ) {
+    return leadingWs(token, segmenter);
+  }
+  return ws;
+}
+
 class WordDiff extends Diff<string, string> {
   normalizeToken(token: string, options: DiffWordsOptionsAbortable | DiffWordsOptionsNonabortable) {
     return super.normalizeToken(token, options)
@@ -110,7 +127,8 @@ class WordDiff extends Diff<string, string> {
       if (i == 0) {
         return token;
       } else {
-        return token.substring(leadingWs(token, options.intlSegmenter).length);
+        const ws = stripLeadingWs(token, options.intlSegmenter);
+        return token.substring(ws.length);
       }
     }).join('');
   }
@@ -164,7 +182,7 @@ class WordDiff extends Diff<string, string> {
         result.push({
           added: change.added,
           removed: change.removed,
-          value: i == 0 ? token : token.substring(leadingWs(token, options.intlSegmenter).length),
+          value: i == 0 ? token : token.substring(stripLeadingWs(token, options.intlSegmenter).length),
           count: 1
         });
       }
