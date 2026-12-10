@@ -111,7 +111,7 @@ export default class Diff<
     if (initialPath.oldPos + 1 >= oldLen && newPos + 1 >= newLen) {
       // The texts are identical (per the definition of "identical" implied by
       // tokenize, normalizeToken, and equals).
-      return done(this.buildValues(initialPath.lastComponent, newTokens, oldTokens));
+      return done(this.buildValues(initialPath.lastComponent, newTokens, oldTokens, options));
     }
 
     // bestPath[offset + k] holds the furthest-reaching path on diagonal k = oldPos - newPos.
@@ -196,7 +196,7 @@ export default class Diff<
 
         if (basePath.oldPos + 1 >= oldLen && newPos + 1 >= newLen) {
           // If we have hit the end of both strings, then we are done
-          return done(this.buildValues(basePath.lastComponent, newTokens, oldTokens)) || true;
+          return done(this.buildValues(basePath.lastComponent, newTokens, oldTokens, options)) || true;
         } else {
           bestPath[offset + k] = basePath;
           if (basePath.oldPos + 1 >= oldLen) {
@@ -330,7 +330,8 @@ export default class Diff<
     return Array.from(value);
   }
 
-  join(chars: TokenT[]): ValueT {
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  join(chars: TokenT[], options?: AllDiffOptions): ValueT {
     // Assumes ValueT is string, which is the case for most subclasses.
     // When it's false, e.g. in diffArrays, this method needs to be overridden (e.g. with a no-op)
     // Yes, the casts are verbose and ugly, because this pattern - of having the base class SORT OF
@@ -353,7 +354,8 @@ export default class Diff<
   private buildValues(
     lastComponent: DraftChangeObject | undefined,
     newTokens: TokenT[],
-    oldTokens: TokenT[]
+    oldTokens: TokenT[],
+    options: AllDiffOptions
   ): ChangeObject<ValueT>[] {
     // First we convert our linked list of components in reverse order to an
     // array in the right order:
@@ -382,9 +384,9 @@ export default class Diff<
             return (oldValue as string).length > (value as string).length ? oldValue : value;
           });
 
-          component.value = this.join(value);
+          component.value = this.join(value, options);
         } else {
-          component.value = this.join(newTokens.slice(newPos, newPos + component.count));
+          component.value = this.join(newTokens.slice(newPos, newPos + component.count), options);
         }
         newPos += component.count;
 
@@ -393,7 +395,7 @@ export default class Diff<
           oldPos += component.count;
         }
       } else {
-        component.value = this.join(oldTokens.slice(oldPos, oldPos + component.count));
+        component.value = this.join(oldTokens.slice(oldPos, oldPos + component.count), options);
         oldPos += component.count;
       }
     }

@@ -100,7 +100,7 @@ class WordDiff extends Diff<string, string> {
     return tokens;
   }
 
-  join(tokens: string[]) {
+  join(tokens: string[], options: DiffWordsOptionsAbortable | DiffWordsOptionsNonabortable = {}) {
     // Tokens being joined here will always have appeared consecutively in the
     // same text, so we can simply strip off the leading whitespace from all the
     // tokens except the first (and except any whitespace-only tokens - but such
@@ -110,7 +110,7 @@ class WordDiff extends Diff<string, string> {
       if (i == 0) {
         return token;
       } else {
-        return token.replace((/^\s+/), '');
+        return token.substring(leadingWs(token, options.intlSegmenter).length);
       }
     }).join('');
   }
@@ -141,7 +141,7 @@ class WordDiff extends Diff<string, string> {
         groupedChanges.push({
           added: currentGroup[0].added,
           removed: currentGroup[0].removed,
-          value: this.join(currentGroup.map(change => change.value)),
+          value: this.join(currentGroup.map(change => change.value), options),
           count: currentGroup.length
         });
         currentGroup = [change];
@@ -150,7 +150,7 @@ class WordDiff extends Diff<string, string> {
     groupedChanges.push({
       added: currentGroup[0].added,
       removed: currentGroup[0].removed,
-      value: this.join(currentGroup.map(change => change.value)),
+      value: this.join(currentGroup.map(change => change.value), options),
       count: currentGroup.length
     });
 
