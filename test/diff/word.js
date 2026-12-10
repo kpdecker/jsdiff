@@ -437,6 +437,34 @@ describe('WordDiff', function() {
       ]);
     });
 
+    it('does not duplicate diacritics on whitespace inside a multi-token change in Segmenter mode', () => {
+      const segmenter = new Intl.Segmenter('en', { granularity: 'word' });
+      expect(diffWords('abc \u0300X def', '', { intlSegmenter: segmenter })).to.deep.equal([
+        { count: 3, added: false, removed: true, value: 'abc \u0300X def' }
+      ]);
+      expect(diffWords('foo', 'abc \u0300X def', { intlSegmenter: segmenter, oneChangePerToken: true })).to.deep.equal([
+        { count: 1, added: false, removed: true, value: 'foo' },
+        { count: 1, added: true, removed: false, value: 'abc \u0300' },
+        { count: 1, added: true, removed: false, value: 'X ' },
+        { count: 1, added: true, removed: false, value: 'def' }
+      ]);
+    });
+
+    it('handles tokens containing U+FEFF, which a segmenter keeps inside a word, in Segmenter mode', () => {
+      const segmenter = new Intl.Segmenter('en', { granularity: 'word' });
+      expect(diffWords('', 'a b\ufeff \u0300İ', { intlSegmenter: segmenter })).to.deep.equal([
+        { count: 2, added: true, removed: false, value: 'a b\ufeff \u0300İ' }
+      ]);
+      expect(diffWords('a b\ufeff \u0300İ', '', { intlSegmenter: segmenter })).to.deep.equal([
+        { count: 2, added: false, removed: true, value: 'a b\ufeff \u0300İ' }
+      ]);
+      expect(diffWords('x', 'a b\ufeff \u0300İ', { intlSegmenter: segmenter, oneChangePerToken: true })).to.deep.equal([
+        { count: 1, added: false, removed: true, value: 'x' },
+        { count: 1, added: true, removed: false, value: 'a b\ufeff \u0300' },
+        { count: 1, added: true, removed: false, value: 'İ' }
+      ]);
+    });
+
     it('handles orphaned diacritics after newlines acceptably', () => {
       // Oddly enough, an Intl.Segmenter in word mode seems to think that
       // diacritics can modify spaces, but not newlines. So a diacritic
