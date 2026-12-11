@@ -313,7 +313,7 @@ function applyStructuredPatch(
     const maxLine = lines.length - hunk.oldLines + fuzzFactor;
     let toPos: number | undefined;
     for (let maxErrors = 0; maxErrors <= fuzzFactor; maxErrors++) {
-      toPos = hunk.oldStart + prevHunkOffset - 1;
+      toPos = Math.max(minLine, hunk.oldStart + prevHunkOffset - 1);
       const iterator = distanceIterator(toPos, minLine, maxLine);
       for (; toPos !== undefined; toPos = iterator()) {
         hunkResult = applyHunk(hunk.lines, toPos, maxErrors);
