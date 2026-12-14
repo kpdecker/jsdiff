@@ -405,7 +405,7 @@ export default class Diff<
    * identical to the notion of equality used by `Set`s for all values except NaN. Thus under our
    * default notion of token equality, NaN tokens are never equal to anything, including other NaN
    * tokens, so ALWAYS represent insertions or deletions. Really this is a fairly silly special
-   * case that is unlike to come up, but we handle it just in case somebody calls diffArrays with
+   * case that is unlikely to come up, but we handle it just in case somebody calls diffArrays with
    * an array with NaN in it.)
    *
    * Returns undefined - and leaves the caller running the plain, unoptimised algorithm - if a
