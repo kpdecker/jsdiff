@@ -518,8 +518,13 @@ export default class Diff<
       }
     }
 
-    let skOld = 0, skNew = 0; // Next skeleton index unconsumed on each side.
-    let oldPos = prefixLen, newPos = prefixLen; // One past the last matched token on each side.
+    // Next skeleton index unconsumed on each side.
+    let skOld = 0, skNew = 0;
+
+    // One past the index (in the original text) of the last matched (i.e. equal/unchanged) token
+    // on each side:
+    let oldPos = prefixLen, newPos = prefixLen;
+
     for (const component of components) {
       if (component.added) {
         skNew += component.count;
