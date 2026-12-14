@@ -504,108 +504,49 @@ export default class Diff<
     options: AllDiffOptions
   ): DraftChangeObject[] {
     const {prefixLen, discard} = plan;
-    // One past the final index of the input:
     const endOld = prefixLen + discard.discardedOld + discard.oldSkNorm.length;
     const endNew = prefixLen + discard.discardedNew + discard.newSkNorm.length;
     const out: DraftChangeObject[] = [];
-    const oneChangePerToken = !!options.oneChangePerToken;
-    function pushEqual(count: number) {
-      if (oneChangePerToken) {
+
+    function emit(count: number, added: boolean, removed: boolean) {
+      if (options.oneChangePerToken) {
         for (let i = 0; i < count; i++) {
-          out.push({added: false, removed: false, count: 1});
+          out.push({added, removed, count: 1});
         }
-      } else {
-        out.push({added: false, removed: false, count});
+      } else if (count) {
+        out.push({added, removed, count});
       }
-    }
-    // Counts of old/new tokens consumed by the gap (run of edits) since the last equal
-    // component.
-    let gapRemoved = 0;
-    let gapAdded = 0;
-    function flushGap() {
-      if (oneChangePerToken) {
-        for (let i = 0; i < gapRemoved; i++) {
-          out.push({added: false, removed: true, count: 1});
-        }
-        for (let i = 0; i < gapAdded; i++) {
-          out.push({added: true, removed: false, count: 1});
-        }
-      } else {
-        if (gapRemoved) {
-          out.push({added: false, removed: true, count: gapRemoved});
-        }
-        if (gapAdded) {
-          out.push({added: true, removed: false, count: gapAdded});
-        }
-      }
-      gapRemoved = 0;
-      gapAdded = 0;
     }
 
     let skOld = 0, skNew = 0; // Next skeleton index unconsumed on each side.
-    let oldPtr = prefixLen, newPtr = prefixLen; // Next input index not yet consumed.
+    let oldPos = prefixLen, newPos = prefixLen; // One past the last matched token on each side.
     for (const component of components) {
       if (component.added) {
-        // The whole slice of the new array this run of insertions covers - leading dropped tokens,
-        // the inserted skeleton tokens, and dropped tokens wedged between them - is one insertion
-        // run in the output (the unoptimised algorithm, too, deletes/inserts whole slices).
-        const last = discard.newSkToOrig[skNew + component.count - 1];
-        gapAdded += last + 1 - newPtr;
-        newPtr = last + 1;
         skNew += component.count;
       } else if (component.removed) {
-        const last = discard.oldSkToOrig[skOld + component.count - 1];
-        gapRemoved += last + 1 - oldPtr;
-        oldPtr = last + 1;
         skOld += component.count;
       } else {
-        // Equal component. Dropped tokens before it belong to the run that is now over; dropped
-        // tokens wedged between its own skeleton tokens split it, each split ending a run.
-        const enterOld = discard.oldSkToOrig[skOld];
-        if (enterOld > oldPtr) {
-          gapRemoved += enterOld - oldPtr;
-        }
-        const enterNew = discard.newSkToOrig[skNew];
-        if (enterNew > newPtr) {
-          gapAdded += enterNew - newPtr;
-        }
-        flushGap();
-        // Walk the component's tokens (offset j from its start on each side), splitting at every
-        // point where either side's input indices are not contiguous - i.e. where dropped tokens
-        // are wedged between two matched tokens.
-        let segmentStart = 0;
-        for (let j = 1; j <= component.count; j++) {
-          const atEnd = j === component.count;
-          const oldGap = !atEnd
-            && discard.oldSkToOrig[skOld + j] > discard.oldSkToOrig[skOld + j - 1] + 1;
-          const newGap = !atEnd
-            && discard.newSkToOrig[skNew + j] > discard.newSkToOrig[skNew + j - 1] + 1;
-          if (atEnd || oldGap || newGap) {
-            pushEqual(j - segmentStart);
-            if (!atEnd) {
-              if (oldGap) {
-                gapRemoved += discard.oldSkToOrig[skOld + j]
-                  - discard.oldSkToOrig[skOld + j - 1] - 1;
-              }
-              if (newGap) {
-                gapAdded += discard.newSkToOrig[skNew + j]
-                  - discard.newSkToOrig[skNew + j - 1] - 1;
-              }
-              flushGap();
-              segmentStart = j;
-            }
+        let equalCount = 0;
+        for (let i = 0; i < component.count; i++) {
+          const oldMatch = discard.oldSkToOrig[skOld++];
+          const newMatch = discard.newSkToOrig[skNew++];
+          if (oldMatch !== oldPos || newMatch !== newPos) {
+            // Everything since the previous match is an edit, whether it came from the skeleton
+            // or was discarded. Emit removals first, as in the unoptimised diff.
+            emit(equalCount, false, false);
+            equalCount = 0;
+            emit(oldMatch - oldPos, false, true);
+            emit(newMatch - newPos, true, false);
           }
+          equalCount++;
+          oldPos = oldMatch + 1;
+          newPos = newMatch + 1;
         }
-        oldPtr = discard.oldSkToOrig[skOld + component.count - 1] + 1;
-        newPtr = discard.newSkToOrig[skNew + component.count - 1] + 1;
-        skOld += component.count;
-        skNew += component.count;
+        emit(equalCount, false, false);
       }
     }
-    // Trailing dropped tokens form the final run.
-    gapRemoved += endOld - oldPtr;
-    gapAdded += endNew - newPtr;
-    flushGap();
+    emit(endOld - oldPos, false, true);
+    emit(endNew - newPos, true, false);
     return out;
   }
 
