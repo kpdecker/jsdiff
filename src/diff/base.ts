@@ -115,7 +115,7 @@ export default class Diff<
       // being each input minus its cut common prefix, and the skeleton the rump minus its dropped
       // tokens), as a back-to-front linked list. Walk it into an array in output order (detaching
       // the links as we go, so the components end up as plain objects), then reinstate the dropped
-      // tokens and the cut prefix at the array level, before buildValues (which slices the
+      // tokens and the cut prefix with expandDiscarded, before buildValues (which slices the
       // *original* token arrays by component count).
       let components: DraftChangeObject[] = [];
       for (let component = lastComponent; component;) {
@@ -130,17 +130,6 @@ export default class Diff<
         components = this.expandDiscarded(components, plan, options);
       }
 
-      // The prefix is maximal, so after dropped tokens are reinstated the remaining components
-      // are either empty or begin with an edit, never an equal run.
-      if (prefixLen > 0) {
-        const prefixComponents = options.oneChangePerToken
-          ? Array.from(
-              { length: prefixLen },
-              () => ({ added: false, removed: false, count: 1 })
-            )
-          : [{added: false, removed: false, count: prefixLen}];
-        components = prefixComponents.concat(components);
-      }
 
       let value = this.buildValues(components, newTokens, oldTokens);
       value = this.postProcess(value, options);
@@ -179,7 +168,6 @@ export default class Diff<
 
     // So long as we were able to generate a `plan`, the main loop then runs on the skeleton.
     // All lengths from here on are skeleton lengths.
-    const prefixLen = plan ? plan.prefixLen : 0;
     const oldNormalized = plan
       ? (plan.discard.oldSkNorm)
       : oldNormalizedAll;
@@ -495,8 +483,8 @@ export default class Diff<
   }
 
   /**
-   * Reinstates the tokens dropped by buildDiscardPlan into the main loop's output.
-   * Both `components` and the return value are in output order.
+   * Reinstates both the common prefix and unique-to-one-side tokens dropped by buildDiscardPlan
+   * into the main loop's output. Both `components` and the return value are in output order.
    */
   private expandDiscarded(
     components: DraftChangeObject[],
@@ -517,6 +505,8 @@ export default class Diff<
         out.push({added, removed, count});
       }
     }
+
+    emit(prefixLen, false, false);
 
     // Next skeleton index unconsumed on each side.
     let skOld = 0, skNew = 0;

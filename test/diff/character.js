@@ -10,6 +10,23 @@ describe('diff/character', function() {
       expect(convertChangesToXML(diffResult)).to.equal('<del>Old</del><ins>New</ins> Value<ins>MoreData</ins>.');
     });
 
+    it('reinstates the common prefix before discarded tokens in both output modes', function() {
+      expect(diffChars('abXcd', 'abYcd')).to.deep.equal([
+        {value: 'ab', count: 2, added: false, removed: false},
+        {value: 'X', count: 1, added: false, removed: true},
+        {value: 'Y', count: 1, added: true, removed: false},
+        {value: 'cd', count: 2, added: false, removed: false}
+      ]);
+      expect(diffChars('abXcd', 'abYcd', {oneChangePerToken: true})).to.deep.equal([
+        {value: 'a', count: 1, added: false, removed: false},
+        {value: 'b', count: 1, added: false, removed: false},
+        {value: 'X', count: 1, added: false, removed: true},
+        {value: 'Y', count: 1, added: true, removed: false},
+        {value: 'c', count: 1, added: false, removed: false},
+        {value: 'd', count: 1, added: false, removed: false}
+      ]);
+    });
+
     describe('maxEditLength option', function() {
       it('counts all edits against the limit', function() {
         expect(diffChars('a', 'b', {maxEditLength: 1})).to.be.undefined;
