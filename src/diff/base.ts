@@ -521,9 +521,9 @@ export default class Diff<
     // Next skeleton index unconsumed on each side.
     let skOld = 0, skNew = 0;
 
-    // One past the index (in the original text) of the last matched (i.e. equal/unchanged) token
-    // on each side:
-    let oldPos = prefixLen, newPos = prefixLen;
+    // Each "gap" between matches (i.e. conserved/equal/unchanged tokens) begins just after the
+    // previous match on each side.
+    let oldGapStart = prefixLen, newGapStart = prefixLen;
 
     for (const component of components) {
       if (component.added) {
@@ -533,25 +533,25 @@ export default class Diff<
       } else {
         let equalCount = 0;
         for (let i = 0; i < component.count; i++) {
-          const oldMatch = discard.oldSkToOrig[skOld++];
-          const newMatch = discard.newSkToOrig[skNew++];
-          if (oldMatch !== oldPos || newMatch !== newPos) {
+          const oldGapEnd = discard.oldSkToOrig[skOld++];
+          const newGapEnd = discard.newSkToOrig[skNew++];
+          if (oldGapEnd !== oldGapStart || newGapEnd !== newGapStart) {
             // Everything since the previous match is an edit, whether it came from the skeleton
             // or was discarded. Emit removals first, as in the unoptimised diff.
             emit(equalCount, false, false);
             equalCount = 0;
-            emit(oldMatch - oldPos, false, true);
-            emit(newMatch - newPos, true, false);
+            emit(oldGapEnd - oldGapStart, false, true);
+            emit(newGapEnd - newGapStart, true, false);
           }
           equalCount++;
-          oldPos = oldMatch + 1;
-          newPos = newMatch + 1;
+          oldGapStart = oldGapEnd + 1;
+          newGapStart = newGapEnd + 1;
         }
         emit(equalCount, false, false);
       }
     }
-    emit(endOld - oldPos, false, true);
-    emit(endNew - newPos, true, false);
+    emit(endOld - oldGapStart, false, true);
+    emit(endNew - newGapStart, true, false);
     return out;
   }
 
