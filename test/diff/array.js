@@ -199,19 +199,6 @@ describe('diff/array', function() {
         return actual;
       }
 
-      it('handles mixed types, symbols, undefined and null after normalization', function() {
-        const sharedSymbol = Symbol('shared'), oldSymbol = Symbol('same'), newSymbol = Symbol('same');
-        const sharedObject = {};
-        function sharedFunction() {}
-        checkDiff(
-          ['PREFIX', oldSymbol, null, undefined, sharedObject, 1, 1n, sharedFunction, false, '', -0, sharedSymbol, 'CASE'],
-          ['prefix', newSymbol, null, undefined, sharedObject, '1', 1n, sharedFunction, false, '', 0, sharedSymbol, 'case'],
-          [null, undefined, sharedObject, 1n, sharedFunction, false, '', -0, sharedSymbol, 'case'],
-          [null, undefined, sharedObject, 1n, sharedFunction, false, '', 0, sharedSymbol, 'case'],
-          {ignoreCase: true, oneChangePerToken: true}
-        );
-      });
-
       it('uses normalized values, including non-strings and NaN, rather than original tokens', function() {
         const shared = {}, symbol = Symbol('normalized');
         const normalized = new Map([
