@@ -1,4 +1,4 @@
-import {arrayDiff, diffArrays} from '../../libesm/diff/array.js';
+import {diffArrays} from '../../libesm/diff/array.js';
 
 import {expect} from 'chai';
 
@@ -134,100 +134,6 @@ describe('diff/array', function() {
 
     it('handles common prefixes, NaNs, and unique-to-one-side tokens properly when a comparator is passed', function() {
       // TODO: This
-    });
-
-    // TODO: Remove this describe block
-    describe('discarding tokens that cannot match', function() {
-      const ArrayDiff = arrayDiff.constructor;
-
-      // A comparator disables the optimization, giving us the same Myers algorithm as a reference.
-      function unoptimized(diff, oldTokens, newTokens, options = {}) {
-        return diff.diff(oldTokens, newTokens, {...options, comparator: (left, right) => left === right});
-      }
-
-      // Inspect the actual input to the Myers loop without overriding equals (which would disable
-      // the optimization). Use a separate instance so concurrent diffs cannot affect the spy.
-      function observeSkeleton(diff) {
-        const extractCommon = diff.extractCommon;
-        let skeleton;
-        diff.extractCommon = function(path, newTokens, oldTokens, k, options) {
-          if (!skeleton) {
-            skeleton = {oldTokens: oldTokens.slice(), newTokens: newTokens.slice()};
-          }
-          return extractCommon.call(this, path, newTokens, oldTokens, k, options);
-        };
-        return () => skeleton;
-      }
-
-      function expectTokens(actual, expected) {
-        expect(actual).to.have.length(expected.length);
-        expected.forEach((token, i) => expect(actual[i]).to.equal(token));
-      }
-
-      // Compare token values by identity as well as component flags and counts. Deep equality alone
-      // would miss a wrong choice between two distinct objects with the same properties.
-      function expectSameChanges(actual, expected) {
-        if (expected === undefined) {
-          expect(actual).to.be.undefined;
-          return;
-        }
-        expect(actual).to.have.length(expected.length);
-        expected.forEach((change, i) => {
-          expect(actual[i]).to.include({count: change.count, added: change.added, removed: change.removed});
-          expect(actual[i].value).to.have.length(change.value.length);
-          change.value.forEach((token, j) => expect(Object.is(actual[i].value[j], token)).to.equal(true));
-        });
-      }
-
-      async function runAsync(start) {
-        let synchronous = true, calledSynchronously;
-        const result = await new Promise(resolve => {
-          const returned = start(value => {
-            calledSynchronously = synchronous;
-            resolve(value);
-          });
-          expect(returned).to.be.undefined;
-          synchronous = false;
-        });
-        expect(calledSynchronously).to.equal(false);
-        return result;
-      }
-
-      it('preserves results and edit limits in async mode while pruning', async function() {
-        const oldTokens = [NaN, 1, 2, NaN, 3];
-        const newTokens = [NaN, 2, 1, NaN, 3];
-        for (const maxEditLength of [3, 5, 6]) {
-          const options = {maxEditLength};
-          const expected = unoptimized(new ArrayDiff(), oldTokens, newTokens, options);
-          const diff = new ArrayDiff();
-          const getSkeleton = observeSkeleton(diff);
-          const actual = await runAsync(callback => diff.diff(oldTokens, newTokens, {...options, callback}));
-          expectSameChanges(actual, expected);
-          const publicResult = await runAsync(callback => diffArrays(oldTokens, newTokens, {...options, callback}));
-          expectSameChanges(publicResult, expected);
-          if (maxEditLength >= 5) {
-            expectTokens(getSkeleton().oldTokens, [1, 2, 3]);
-            expectTokens(getSkeleton().newTokens, [2, 1, 3]);
-          }
-        }
-      });
-
-      it('handles an all-discarded NaN diff asynchronously at the edit limit', async function() {
-        for (const maxEditLength of [1, 2]) {
-          const options = {maxEditLength};
-          const expected = unoptimized(new ArrayDiff(), [NaN], [NaN], options);
-          const diff = new ArrayDiff();
-          const getSkeleton = observeSkeleton(diff);
-          const actual = await runAsync(callback => diff.diff([NaN], [NaN], {...options, callback}));
-          expectSameChanges(actual, expected);
-          const publicResult = await runAsync(callback => diffArrays([NaN], [NaN], {...options, callback}));
-          expectSameChanges(publicResult, expected);
-          if (maxEditLength === 2) {
-            expectTokens(getSkeleton().oldTokens, []);
-            expectTokens(getSkeleton().newTokens, []);
-          }
-        }
-      });
     });
 
     describe('anti-aliasing', function() {

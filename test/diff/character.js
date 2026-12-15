@@ -34,6 +34,17 @@ describe('diff/character', function() {
         expect(diffChars('aXbc', 'aYcb', {maxEditLength: 3})).to.be.undefined;
         expect(diffChars('aXbc', 'aYcb', {maxEditLength: 4})).to.deep.equal(diffChars('aXbc', 'aYcb'));
       });
+
+      it('applies the limit even in the case where all tokens are unique to one side or the other', function() {
+        // (Motivation: to confirm that our optimization whereby we drop tokens unique to either
+        // the old or new text before running the diffing algorithm does not result in bypassing
+        // the maxEditLength parameter.)
+        expect(diffChars('xxx', 'yyy', { maxEditLength: 2 })).to.be.undefined;
+      });
+
+      it('always fails when maxEditLength is negative', function() {
+        expect(diffChars('xxx', 'xxx', { maxEditLength: -1 })).to.be.undefined;
+      });
     });
 
     describe('oneChangePerToken option', function() {
@@ -105,20 +116,6 @@ describe('diff/character', function() {
         expect(seen).to.eql(['ab']);
       });
     });
-
-    it('should not be susceptible to race conditions in async mode when called with different options', function(done) {
-      // (regression test for https://github.com/kpdecker/jsdiff/issues/477)
-      diffChars('wibblywobbly', 'WIBBLYWOBBLY', {ignoreCase: false, callback: (diffResult) => {
-        expect(convertChangesToXML(diffResult)).to.equal('<del>wibblywobbly</del><ins>WIBBLYWOBBLY</ins>');
-        done();
-      }});
-
-      // Historically, doing this while async execution of the previous
-      // diffChars call was ongoing would overwrite this.options and make the
-      // ongoing diff become case-insensitive partway through execution.
-      diffChars('whatever', 'whatever', {ignoreCase: true});
-      diffChars('whatever', 'whatever', {ignoreCase: true, callback: () => {}});
-    });
   });
 
   describe('async mode', function() {
@@ -168,6 +165,50 @@ describe('diff/character', function() {
           done();
         }
       });
+    });
+
+    it('should not be susceptible to race conditions in async mode when called with different options', function(done) {
+      // (regression test for https://github.com/kpdecker/jsdiff/issues/477)
+      diffChars('wibblywobbly', 'WIBBLYWOBBLY', {ignoreCase: false, callback: (diffResult) => {
+        expect(convertChangesToXML(diffResult)).to.equal('<del>wibblywobbly</del><ins>WIBBLYWOBBLY</ins>');
+        done();
+      }});
+
+      // Historically, doing this while async execution of the previous
+      // diffChars call was ongoing would overwrite this.options and make the
+      // ongoing diff become case-insensitive partway through execution.
+      diffChars('whatever', 'whatever', {ignoreCase: true});
+      diffChars('whatever', 'whatever', {ignoreCase: true, callback: () => {}});
+    });
+
+    it('calls the callback in async mode asynchronously even when the diff is trivial', function(done) {
+      // We try 3 scenarios here: empty string vs empty string, identical non-empty strings, and
+      // strings with no common tokens.
+      let callback1Called = false;
+      diffChars('', '', {
+        callback: function(result) {
+          callback1Called = true;
+          expect(result).to.eql([]);
+          let callback2Called = false;
+          diffChars('abc', 'abc', {
+            callback: function(result) {
+              callback2Called = true;
+              expect(convertChangesToXML(result)).to.equal('abc');
+              let callback3Called = false;
+              diffChars('x', 'y', {
+                callback: function(result) {
+                  callback3Called = true;
+                  expect(convertChangesToXML(result)).to.equal('<del>x</del><ins>y</ins>');
+                  done();
+                }
+              });
+              expect(callback3Called).to.equal(false);
+            }
+          });
+          expect(callback2Called).to.equal(false);
+        }
+      });
+      expect(callback1Called).to.equal(false);
     });
   });
 });
