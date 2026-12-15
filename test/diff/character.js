@@ -28,7 +28,7 @@ describe('diff/character', function() {
     });
 
     describe('maxEditLength option', function() {
-      it('counts all edits against the limit', function() {
+      it('counts all edits against the limit (including common prefixes and unique-to-one-side tokens)', function() {
         expect(diffChars('a', 'b', {maxEditLength: 1})).to.be.undefined;
         expect(diffChars('a', 'b', {maxEditLength: 2})).to.deep.equal(diffChars('a', 'b'));
         expect(diffChars('aXbc', 'aYcb', {maxEditLength: 3})).to.be.undefined;
