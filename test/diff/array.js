@@ -32,6 +32,103 @@ describe('diff/array', function() {
         {count: 1, value: [c], removed: false, added: true}
       ]);
     });
+
+    describe('default equality semantics', function() {
+      // These semantics exist simply because they are what `===` does and we use `===`. There is
+      // no profound reason a priori that this should be our notion of equality; it is just the
+      // natural consequence of using the simplest tool the language gives us. Nonetheless, it is
+      // worth having a regression test, just to alert us if we ever change any of this.
+
+      it('always considers NaNs to be insertions or deletions', function() {
+        expect(diffArrays(
+          [NaN, 1, NaN, 2, NaN], [NaN, 100, NaN, 200, NaN]
+        )).to.eql([
+          {
+            value: [NaN, 1, NaN, 2, NaN],
+            count: 5,
+            removed: true,
+            added: false
+          },
+          {
+            value: [NaN, 100, NaN, 200, NaN],
+            count: 5,
+            removed: false,
+            added: true
+          }
+        ]);
+      });
+
+      it('uses object identity, not structural equality', function() {
+        expect(diffArrays(
+          [{ a: 1 }], [{ a: 1 }]
+        )).to.eql([
+          {
+            value: [{ a: 1 }],
+            count: 1,
+            removed: true,
+            added: false
+          },
+          {
+            value: [{ a: 1 }],
+            count: 1,
+            removed: false,
+            added: true
+          }
+        ]);
+      });
+
+      it('treats 0 and -0 as equal', function() {
+        expect(diffArrays(
+          [0, 11, -0, 12, 13, -0],
+          [-0, 21, 0, 22, 13, 0]
+        )).to.eql([
+          {
+            value: [-0],
+            count: 1,
+            removed: false,
+            added: false
+          },
+          {
+            value: [11],
+            count: 1,
+            removed: true,
+            added: false
+          },
+          {
+            value: [21],
+            count: 1,
+            removed: false,
+            added: true
+          },
+          {
+            value: [0],
+            count: 1,
+            removed: false,
+            added: false
+          },
+          {
+            value: [12],
+            count: 1,
+            removed: true,
+            added: false
+          },
+          {
+            value: [22],
+            count: 1,
+            removed: false,
+            added: true
+          },
+          {
+            value: [13, 0],
+            count: 2,
+            removed: false,
+            added: false
+          }
+        ]);
+      });
+    });
+
+    // TODO: Remove this describe block
     describe('discarding tokens that cannot match', function() {
       const ArrayDiff = arrayDiff.constructor;
 
@@ -101,34 +198,6 @@ describe('diff/array', function() {
         expectTokens(skeleton.newTokens, expectedNewSkeleton);
         return actual;
       }
-
-      it('discards NaN even when it occurs on both sides', function() {
-        const result = checkDiff(
-          [NaN, 1, NaN, 2, NaN], [NaN, 1, NaN, 2, NaN], [1, 2], [1, 2]
-        );
-        expect(result.filter(change => change.added || change.removed)
-          .reduce((count, change) => count + change.count, 0)).to.equal(6);
-        expect(result.filter(change => !change.added && !change.removed)
-          .flatMap(change => change.value)).to.deep.equal([1, 2]);
-      });
-
-      it('uses object identity, not structural equality, including after a common prefix', function() {
-        const prefix = {}, shared = {value: 1};
-        const oldOnly1 = {value: 1}, oldOnly2 = {value: 1};
-        const newOnly1 = {value: 1}, newOnly2 = {value: 1};
-        checkDiff(
-          [prefix, oldOnly1, shared, oldOnly2, shared],
-          [prefix, newOnly1, shared, newOnly2, shared],
-          [shared, shared], [shared, shared]
-        );
-      });
-
-      it('keeps 0 and -0 as matches while dropping one-sided numbers', function() {
-        checkDiff(
-          [0, 11, -0, 12, 13, -0], [-0, 21, 0, 22, 13, 0],
-          [-0, 13, -0], [0, 13, 0]
-        );
-      });
 
       it('handles mixed types, symbols, undefined and null after normalization', function() {
         const sharedSymbol = Symbol('shared'), oldSymbol = Symbol('same'), newSymbol = Symbol('same');
