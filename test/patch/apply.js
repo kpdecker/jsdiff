@@ -1617,6 +1617,22 @@ describe('patch/apply', function() {
       expect(applyPatch(oldFile, diffFile)).to.equal('foo\r\nnew\r\ntwo\r\nthree\r\nqux\r\n');
     });
 
+    it('should apply a Unix patch with a blank context line missing its leading space to a Windows file', () => {
+      // The blank context line below has had its leading space stripped, e.g. by an editor that
+      // trims trailing whitespace. parsePatch accepts this, and the patch applies to a Unix file.
+      const diffFile =
+        '--- testFileName\n'
+        + '+++ testFileName\n'
+        + '@@ -1,3 +1,3 @@\n'
+        + ' foo\n'
+        + '\n'
+        + '-bar\n'
+        + '+baz\n';
+
+      expect(applyPatch('foo\n\nbar\n', diffFile)).to.equal('foo\n\nbaz\n');
+      expect(applyPatch('foo\r\n\r\nbar\r\n', diffFile)).to.equal('foo\r\n\r\nbaz\r\n');
+    });
+
     it('should automatically convert a patch with Windows file endings to Unix when patching a Unix file', () => {
       const oldFile = 'foo\nbar\nbaz\nqux\n';
       const diffFile =

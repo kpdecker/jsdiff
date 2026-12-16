@@ -19,10 +19,17 @@ export function unixToWin(patch: StructuredPatch | StructuredPatch[]): Structure
     hunks: patch.hunks.map(hunk => ({
       ...hunk,
       lines: hunk.lines.map(
-        (line, i) =>
-          (line.startsWith('\\') || line.endsWith('\r') || hunk.lines[i + 1]?.startsWith('\\'))
+        (line, i) => {
+          // parsePatch accepts a context line for a blank line whose leading space has been
+          // stripped (e.g. by an editor trimming trailing whitespace) and keeps it as ''. Restore
+          // the space before adding the '\r'; a bare '\r' would no longer be a context line.
+          if (line === '') {
+            line = ' ';
+          }
+          return (line.startsWith('\\') || line.endsWith('\r') || hunk.lines[i + 1]?.startsWith('\\'))
             ? line
-            : line + '\r'
+            : line + '\r';
+        }
       )
     }))
   };

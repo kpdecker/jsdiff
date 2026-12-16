@@ -74,6 +74,25 @@ describe('unixToWin and winToUnix', function() {
     );
   });
 
+  it('unixToWin should restore the leading space of a blank context line that is missing it', () => {
+    const patch = parsePatch(
+      '--- test\n'
+      + '+++ test\n'
+      + '@@ -1,3 +1,3 @@\n'
+      + ' line1\n'
+      + '\n'
+      + '-line3\n'
+      + '+line3b\n'
+    );
+
+    expect(unixToWin(patch)[0].hunks[0].lines).to.deep.equal([
+      ' line1\r',
+      ' \r',
+      '-line3\r',
+      '+line3b\r'
+    ]);
+  });
+
   it('winToUnix should not strip a literal \\r from the last line if there was no newline at EOF', () => {
     // The final line's content ends with a literal '\r' with no trailing newline. That '\r' is not
     // a Windows line ending (those are '\r\n'), so it must be left alone rather than stripped.
