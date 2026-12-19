@@ -675,6 +675,23 @@ describe('patch/apply', function() {
       })).to.equal('start\none\ntwo\nkeep\nreplacement\nend\n');
     });
 
+    it('should allow compareLine to receive undefined past the end of the source', function() {
+      const comparedLines = [];
+      const patch = '--- test\n'
+        + '+++ test\n'
+        + '@@ -1,1 +1,0 @@\n'
+        + '-missing\n';
+
+      expect(applyPatch('source\n', patch, {
+        fuzzFactor: 1,
+        compareLine(lineNumber, line, operation, patchContent) {
+          comparedLines.push(line);
+          return line === patchContent;
+        }
+      })).to.equal(false);
+      expect(comparedLines).to.include(undefined);
+    });
+
     it('should not repeatedly search the same failing fuzzy matches', function() {
       const patch = parsePatch('--- test\n'
         + '+++ test\n'

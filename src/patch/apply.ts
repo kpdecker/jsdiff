@@ -21,7 +21,7 @@ export interface ApplyPatchOptions {
    * Defaults to strict equality but may be overridden to provide fuzzier comparison.
    * Should return false if the lines should be rejected.
    */
-  compareLine?: (lineNumber: number, line: string, operation: string, patchContent: string) => boolean,
+  compareLine?: (lineNumber: number, line: string | undefined, operation: string, patchContent: string) => boolean,
 }
 
 interface ApplyHunkReturnType {
