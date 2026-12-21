@@ -1393,7 +1393,7 @@ describe('patch/apply', function() {
         expect(applyPatch('', noEOFNL)).to.equal('x');
       });
 
-      it('retains the existing treatment of sources without a final newline', function() {
+      it('fits insertions at EOF while preserving the absence of a final newline', function() {
         const atEnd = createPatch('f', 'a\n', 'a\nx\n', undefined, undefined, {context: 0});
         expect(applyPatch('a', patch)).to.equal(applyPatch('a', atEnd));
         expect(applyPatch('a', atEnd)).to.equal('a\nx');
