@@ -10,6 +10,43 @@ describe('diff/character', function() {
       expect(convertChangesToXML(diffResult)).to.equal('<del>Old</del><ins>New</ins> Value<ins>MoreData</ins>.');
     });
 
+    it('reinstates the common prefix before discarded tokens in both output modes', function() {
+      expect(diffChars('abXcd', 'abYcd')).to.deep.equal([
+        {value: 'ab', count: 2, added: false, removed: false},
+        {value: 'X', count: 1, added: false, removed: true},
+        {value: 'Y', count: 1, added: true, removed: false},
+        {value: 'cd', count: 2, added: false, removed: false}
+      ]);
+      expect(diffChars('abXcd', 'abYcd', {oneChangePerToken: true})).to.deep.equal([
+        {value: 'a', count: 1, added: false, removed: false},
+        {value: 'b', count: 1, added: false, removed: false},
+        {value: 'X', count: 1, added: false, removed: true},
+        {value: 'Y', count: 1, added: true, removed: false},
+        {value: 'c', count: 1, added: false, removed: false},
+        {value: 'd', count: 1, added: false, removed: false}
+      ]);
+    });
+
+    describe('maxEditLength option', function() {
+      it('counts all edits against the limit (including common prefixes and unique-to-one-side tokens)', function() {
+        expect(diffChars('a', 'b', {maxEditLength: 1})).to.be.undefined;
+        expect(diffChars('a', 'b', {maxEditLength: 2})).to.deep.equal(diffChars('a', 'b'));
+        expect(diffChars('aXbc', 'aYcb', {maxEditLength: 3})).to.be.undefined;
+        expect(diffChars('aXbc', 'aYcb', {maxEditLength: 4})).to.deep.equal(diffChars('aXbc', 'aYcb'));
+      });
+
+      it('applies the limit even in the case where all tokens are unique to one side or the other', function() {
+        // (Motivation: to confirm that our optimization whereby we drop tokens unique to either
+        // the old or new text before running the diffing algorithm does not result in bypassing
+        // the maxEditLength parameter.)
+        expect(diffChars('xxx', 'yyy', { maxEditLength: 2 })).to.be.undefined;
+      });
+
+      it('always fails when maxEditLength is negative', function() {
+        expect(diffChars('xxx', 'xxx', { maxEditLength: -1 })).to.be.undefined;
+      });
+    });
+
     describe('oneChangePerToken option', function() {
       it('emits one change per character', function() {
         const diffResult = diffChars('Old Value.', 'New ValueMoreData.', {oneChangePerToken: true});
@@ -79,6 +116,56 @@ describe('diff/character', function() {
         expect(seen).to.eql(['ab']);
       });
     });
+  });
+
+  describe('async mode', function() {
+    it('should return undefined when called in async mode', function() {
+      expect(diffChars('whatever', 'whatever', {callback: () => {}})).to.be.undefined;
+      expect(diffChars('whatever', 'whatever else', {callback: () => {}})).to.be.undefined;
+    });
+
+    // No common prefix, and both tokens occur on both sides, so the discard-unique-tokens
+    // optimization cannot shorten the diff. The short old text keeps each iteration cheap.
+    const oldText = 'ba';
+    const newText = 'ab' + 'b'.repeat(999);
+
+    it('should not wait for a timer between iterations in async mode', function(done) {
+      // The edit distance is 1001, so waiting for setTimeout between iterations used to take
+      // at least 1s in Node and 4s in browsers, due to timer clamping.
+      const start = Date.now();
+      diffChars(oldText, newText, function(diffResult) {
+        expect(diffResult).to.have.length(3);
+        expect(Date.now() - start).to.be.below(500);
+        done();
+      });
+    });
+
+    it('does not starve timers while it runs', function(done) {
+      // Confirm that we're actually yielding control back to the event loop in a way that allows
+      // other stuff to run - that is after all the point of async mode!
+      let ticks = 0;
+      let comparisons = 0;
+      const interval = setInterval(() => { ticks++; }, 1);
+      diffChars(oldText, newText, {
+        comparator: (left, right) => {
+          // These tokens are compared repeatedly across separate edit-length iterations.
+          // Slow every tenth such comparison so the test runs long enough even on fast machines.
+          if (left === 'a' && right === 'b' && ++comparisons % 10 === 0) {
+            const start = Date.now();
+            while (Date.now() < start + 1) {
+              // Do nothing
+            }
+          }
+          return left === right;
+        },
+        callback: () => {
+          clearInterval(interval);
+          expect(comparisons).to.be.at.least(100);
+          expect(ticks).to.be.at.least(10);
+          done();
+        }
+      });
+    });
 
     it('should not be susceptible to race conditions in async mode when called with different options', function(done) {
       // (regression test for https://github.com/kpdecker/jsdiff/issues/477)
@@ -93,37 +180,35 @@ describe('diff/character', function() {
       diffChars('whatever', 'whatever', {ignoreCase: true});
       diffChars('whatever', 'whatever', {ignoreCase: true, callback: () => {}});
     });
-  });
 
-  describe('async mode', function() {
-    it('should return undefined when called in async mode', function() {
-      expect(diffChars('whatever', 'whatever', {callback: () => {}})).to.be.undefined;
-      expect(diffChars('whatever', 'whatever else', {callback: () => {}})).to.be.undefined;
-    });
-
-    it('should not wait for a timer between iterations in async mode', function(done) {
-      // 1000 insertions take 1000 iterations. Waiting for setTimeout between them used to take
-      // at least 1s in Node and 4s in browsers, due to timer clamping.
-      const start = Date.now();
-      diffChars('', 'a'.repeat(1000), function(diffResult) {
-        expect(diffResult).to.have.length(1);
-        expect(Date.now() - start).to.be.below(500);
-        done();
+    it('calls the callback in async mode asynchronously even when the diff is trivial', function(done) {
+      // We try 3 scenarios here: empty string vs empty string, identical non-empty strings, and
+      // strings with no common tokens.
+      let callback1Called = false;
+      diffChars('', '', {
+        callback: function(result) {
+          callback1Called = true;
+          expect(result).to.eql([]);
+          let callback2Called = false;
+          diffChars('abc', 'abc', {
+            callback: function(result) {
+              callback2Called = true;
+              expect(convertChangesToXML(result)).to.equal('abc');
+              let callback3Called = false;
+              diffChars('x', 'y', {
+                callback: function(result) {
+                  callback3Called = true;
+                  expect(convertChangesToXML(result)).to.equal('<del>x</del><ins>y</ins>');
+                  done();
+                }
+              });
+              expect(callback3Called).to.equal(false);
+            }
+          });
+          expect(callback2Called).to.equal(false);
+        }
       });
-    });
-
-    it('does not starve timers while it runs', function(done) {
-      // Confirm that we're actually yielding control back to the event loop in a way that allows
-      // other stuff to run - that is after all the point of async mode!
-      const oldText = 'ax'.repeat(1000);
-      const newText = 'ay'.repeat(1000);
-      let ticks = 0;
-      const interval = setInterval(() => { ticks++; }, 1);
-      diffChars(oldText, newText, {callback: () => {
-        clearInterval(interval);
-          expect(ticks).to.be.at.least(100);
-          done();
-      }});
+      expect(callback1Called).to.equal(false);
     });
   });
 });
