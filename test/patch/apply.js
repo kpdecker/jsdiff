@@ -1633,6 +1633,21 @@ describe('patch/apply', function() {
       expect(applyPatch('foo\r\n\r\nbar\r\n', diffFile)).to.equal('foo\r\n\r\nbaz\r\n');
     });
 
+    it('should apply a Windows patch with a blank context line missing its leading space', () => {
+      // As above, but the patch uses Windows line endings, so the stripped line is just '\r'.
+      const diffFile =
+        '--- testFileName\r\n'
+        + '+++ testFileName\r\n'
+        + '@@ -1,3 +1,3 @@\r\n'
+        + ' foo\r\n'
+        + '\r\n'
+        + '-bar\r\n'
+        + '+baz\r\n';
+
+      expect(applyPatch('foo\r\n\r\nbar\r\n', diffFile)).to.equal('foo\r\n\r\nbaz\r\n');
+      expect(applyPatch('foo\n\nbar\n', diffFile)).to.equal('foo\n\nbaz\n');
+    });
+
     it('should automatically convert a patch with Windows file endings to Unix when patching a Unix file', () => {
       const oldFile = 'foo\nbar\nbaz\nqux\n';
       const diffFile =
