@@ -69,14 +69,19 @@ export function applyPatch(
     throw new Error('applyPatch only works with a single input.');
   }
 
-  // No file changes, as emitted by Git when comparing identical files.
-  return applyStructuredPatch(source, patches.length === 0 ? {
-    oldFileName: undefined,
-    newFileName: undefined,
-    oldHeader: undefined,
-    newHeader: undefined,
-    hunks: []
-  } : patches[0], options);
+  // If `patch` was e.g. an empty string output by `diff -u somefile completelyidenticalfile`,
+  // then pass a no-hunk patch to `applyStructuredPatch` so it no-ops after validating `options`.
+  if (patches.length == 0) {
+    patches = [{
+      oldFileName: undefined,
+      newFileName: undefined,
+      oldHeader: undefined,
+      newHeader: undefined,
+      hunks: []
+    }];
+  }
+
+  return applyStructuredPatch(source, patches[0], options);
 }
 
 function applyStructuredPatch(
