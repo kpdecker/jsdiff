@@ -16,6 +16,7 @@
 - [#726](https://github.com/kpdecker/jsdiff/pull/726) **`diffWords` now dedupes whitespace between tokens even in `oneChangePerToken` mode.**
 - [#732](https://github.com/kpdecker/jsdiff/pull/732) **Added an overridable `normalizeToken` method to the base `Diff` class.** This method returns a "normalized" form of each token that should be used for equality comparisons between tokens (though the raw, un-normalized form of the tokens will still be what gets used in the change objects returned by `diff()`). This pattern sped up some realistic benchmarks by 2x or more by avoiding the need to normalize tokens repeatedly inside the `.equals()` method.
 - [#711](https://github.com/kpdecker/jsdiff/pull/711) **`applyPatch` with a large `fuzzFactor`** is enormously faster now.
+- [#746](https://github.com/kpdecker/jsdiff/pull/711) **Parsing an empty string or garbage-only patch now returns an empty array instead of throwing an error**. This allows output from tools like GNU `diff -u` or `git diff` (which simply output nothing when there are no changes) to be passed directly to jsdiff without you needing to check for the special case where the output is blank.
 
 ## 9.0.0
 
