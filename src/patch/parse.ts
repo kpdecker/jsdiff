@@ -484,7 +484,9 @@ export function parsePatch(uniDiff: string): StructuredPatch[] {
       i < diffstr.length && (removeCount < hunk.oldLines || addCount < hunk.newLines || diffstr[i]?.startsWith('\\'));
       i++
     ) {
-      const operation = (diffstr[i].length == 0 && i != (diffstr.length - 1)) ? ' ' : diffstr[i][0];
+      // Some producers omit the context prefix on blank lines. Preserve the CR, if any,
+      // because it is part of the line content used when matching Windows line endings.
+      const operation = (diffstr[i] === '' || diffstr[i] === '\r') ? ' ' : diffstr[i][0];
       if (operation === '+' || operation === '-' || operation === ' ' || operation === '\\') {
         hunk.lines.push(diffstr[i]);
 

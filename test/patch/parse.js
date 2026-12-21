@@ -31,6 +31,72 @@ describe('patch/parse', function() {
           ]
         }]);
     });
+    it('should preserve unprefixed LF and CRLF blank context lines in mixed-ending hunks', function() {
+      const patchStr = '@@ -1,5 +1,5 @@\r\n'
+        + ' first\r\n'
+        + '\n'
+        + '-old\r\n'
+        + '+new\r\n'
+        + '\r\n'
+        + ' last\n'
+        + '@@ -8,2 +8,2 @@\n'
+        + '-before\n'
+        + '+after\n'
+        + '\r\n'
+        + '\n';
+
+      expect(parsePatch(patchStr)).to.eql([{
+        hunks: [
+          {oldStart: 1, oldLines: 5, newStart: 1, newLines: 5,
+            lines: [' first\r', '', '-old\r', '+new\r', '\r', ' last']},
+          {oldStart: 8, oldLines: 2, newStart: 8, newLines: 2,
+            lines: ['-before', '+after', '\r']}
+        ]
+      }]);
+    });
+
+    it('should parse an unprefixed blank context line at the end of a patch', function() {
+      for (const [newline, blank] of [['\n', ''], ['\r\n', '\r']]) {
+        const patchStr = '@@ -1,2 +1,2 @@' + newline + '-old' + newline + '+new' + newline + newline;
+        expect(parsePatch(patchStr)).to.eql([{
+          hunks: [{oldStart: 1, oldLines: 2, newStart: 1, newLines: 2,
+            lines: ['-old' + blank, '+new' + blank, blank]}]
+        }]);
+      }
+    });
+
+    it('should preserve an unprefixed CR context line before a no-newline marker', function() {
+      const patchStr = '@@ -1,2 +1,2 @@\r\n'
+        + '-old\r\n'
+        + '+new\r\n'
+        + '\r\n'
+        + '\\ No newline at end of file\n';
+
+      expect(parsePatch(patchStr)).to.eql([{
+        hunks: [{oldStart: 1, oldLines: 2, newStart: 1, newLines: 2,
+          lines: ['-old\r', '+new\r', '\r', '\\ No newline at end of file']}]
+      }]);
+    });
+
+    it('should still reject invalid and incomplete hunks with CRLF line endings', function() {
+      for (const invalidLine of ['\rtext', '\r\r', 'text\r']) {
+        const patchStr = '@@ -1,2 +1,2 @@\r\n-old\r\n+new\r\n' + invalidLine + '\n';
+        expect(() => parsePatch(patchStr)).to['throw'](/contained invalid line/);
+      }
+
+      for (const newline of ['\n', '\r\n']) {
+        const patchStr = '@@ -1,2 +1,2 @@' + newline + '-old' + newline + '+new' + newline;
+        expect(() => parsePatch(patchStr)).to['throw'](/line count did not match/);
+      }
+    });
+
+    it('should still reject an invalid or incomplete hunk after CRLF blank context', function() {
+      const hunk = '@@ -1,3 +1,3 @@\r\n-old\r\n+new\r\n\r\n';
+      expect(() => parsePatch(hunk + 'not a hunk line\r\n'))
+        .to['throw'](/contained invalid line not a hunk line/);
+      expect(() => parsePatch(hunk)).to['throw'](/line count did not match/);
+    });
+
     it('should parse single line hunks', function() {
       expect(parsePatch(
 `@@ -1 +1 @@

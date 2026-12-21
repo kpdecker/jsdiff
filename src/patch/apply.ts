@@ -233,8 +233,9 @@ function applyStructuredPatch(
     let nextContextLineMustMatch = false;
     for (; hunkLinesI < hunkLines.length; hunkLinesI++) {
       const hunkLine = hunkLines[hunkLinesI],
-          operation = (hunkLine.length > 0 ? hunkLine[0] : ' '),
-          content = (hunkLine.length > 0 ? hunkLine.substr(1) : hunkLine);
+          isUnprefixedBlank = hunkLine === '' || hunkLine === '\r',
+          operation = isUnprefixedBlank ? ' ' : hunkLine[0],
+          content = isUnprefixedBlank ? hunkLine : hunkLine.substr(1);
 
       if (operation === '-') {
         if (compareLine(toPos + 1, lines[toPos], operation, content)) {

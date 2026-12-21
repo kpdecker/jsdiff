@@ -1628,6 +1628,94 @@ describe('patch/apply', function() {
       expect(applyPatch(oldContent, patch)).to.equal(newContent);
     });
 
+    describe('unprefixed blank context lines', function() {
+      for (const [label, newline, blank] of [
+        ['LF', '\n', ''],
+        ['CRLF', '\r\n', '\r']
+      ]) {
+        const patch = {
+          hunks: [{oldStart: 1, oldLines: 2, newStart: 1, newLines: 2,
+            lines: ['-old' + blank, '+new' + blank, blank]}]
+        };
+        const patchStr = '@@ -1,2 +1,2 @@' + newline + '-old' + newline
+          + '+new' + newline + newline;
+
+        for (const [representation, input] of [['string', patchStr], ['structured', patch]]) {
+          it(`should apply and enforce ${label} blank context in a ${representation} patch`, function() {
+            expect(applyPatch('old' + newline + newline, input)).to.equal('new' + newline + newline);
+            expect(applyPatch('old' + newline + 'not blank' + newline, input)).to.equal(false);
+            expect(applyPatch('old' + newline, input)).to.equal(false);
+            expect(applyPatch('old' + newline + 'not blank' + newline, input, {fuzzFactor: 1})).to.equal(false);
+          });
+        }
+
+        it(`should pass ${label} blank context and its operation to compareLine`, function() {
+          const comparisons = [];
+          const result = applyPatch('old' + newline + newline, patch, {
+            autoConvertLineEndings: false,
+            compareLine(lineNumber, line, operation, patchContent) {
+              comparisons.push([lineNumber, line, operation, patchContent]);
+              return line === patchContent;
+            }
+          });
+          expect(result).to.equal('new' + newline + newline);
+          expect(comparisons).to.eql([[1, 'old' + blank, '-', 'old' + blank], [2, blank, ' ', blank]]);
+        });
+      }
+
+      const consecutiveBlankPatch = {
+        hunks: [{oldStart: 1, oldLines: 3, newStart: 1, newLines: 3,
+          lines: ['\r', '\r', '-old\r', '+new\r']}]
+      };
+      const consecutiveBlankPatchStr = '@@ -1,3 +1,3 @@\r\n\r\n\r\n-old\r\n+new\r\n';
+      for (const [representation, input] of [['string', consecutiveBlankPatchStr], ['structured', consecutiveBlankPatch]]) {
+        it(`should consume consecutive CRLF blank context lines before a change in a ${representation} patch`, function() {
+          expect(applyPatch('\r\n\r\nold\r\n', input)).to.equal('\r\n\r\nnew\r\n');
+          expect(applyPatch('\r\nnot blank\r\nold\r\n', input)).to.equal(false);
+        });
+      }
+
+      it('should enforce LF blank context after automatically converting the patch to CRLF', function() {
+        const patch = '@@ -1,2 +1,2 @@\n-old\n+new\n\n';
+        expect(applyPatch('old\r\n\r\n', patch)).to.equal('new\r\n\r\n');
+        expect(applyPatch('old\r\nnot blank\r\n', patch)).to.equal(false);
+        expect(applyPatch('old\r\n\r\n', patch, {autoConvertLineEndings: false})).to.equal(false);
+      });
+
+      it('should convert CRLF blank context to LF for a Unix source', function() {
+        const patch = '@@ -1,2 +1,2 @@\r\n-old\r\n+new\r\n\r\n';
+        expect(applyPatch('old\n\n', patch)).to.equal('new\n\n');
+        expect(applyPatch('old\nnot blank\n', patch)).to.equal(false);
+        expect(applyPatch('old\n\n', patch, {autoConvertLineEndings: false})).to.equal(false);
+      });
+
+      for (const [label, oldLine, blankLine] of [
+        ['LF blank', 'old\r\n', '\n'],
+        ['CRLF blank', 'old\n', '\r\n']
+      ]) {
+        it(`should match ${label} context in a mixed-ending patch without conversion`, function() {
+          const patch = '@@ -1,2 +1,2 @@\n-' + oldLine + '+' + oldLine.replace('old', 'new')
+            + blankLine + '\n';
+          expect(applyPatch(oldLine + blankLine, patch)).to.equal(oldLine.replace('old', 'new') + blankLine);
+          expect(applyPatch(oldLine + 'not blank' + blankLine, patch)).to.equal(false);
+        });
+      }
+
+      const noNewlinePatch = {
+        hunks: [{oldStart: 1, oldLines: 2, newStart: 1, newLines: 2,
+          lines: ['-old\r', '+new\r', '\r', '\\ No newline at end of file']}]
+      };
+      const noNewlinePatchStr = '@@ -1,2 +1,2 @@\r\n-old\r\n+new\r\n\r\n\\ No newline at end of file\n';
+      for (const [representation, input] of [['string', noNewlinePatchStr], ['structured', noNewlinePatch]]) {
+        it(`should treat a CR before a no-newline marker as literal EOF context in a ${representation} patch`, function() {
+          expect(applyPatch('old\r\n\r', input)).to.equal('new\r\n\r');
+          expect(applyPatch('old\r\nnot blank', input)).to.equal(false);
+          expect(applyPatch('old\r\n\r\n', input)).to.equal(false);
+          expect(applyPatch('old\r\n\r\nmore', input)).to.equal(false);
+        });
+      }
+    });
+
     // Regression test based on bug https://github.com/kpdecker/jsdiff/issues/177
     it('should correctly apply a patch that truncates an entire file', function() {
       const patch = parsePatch(

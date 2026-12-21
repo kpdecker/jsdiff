@@ -47,6 +47,33 @@ describe('unixToWin and winToUnix', function() {
     expect(formatPatch(winToUnix(patch))).to.equal(formatPatch(unixPatch));
   });
 
+  it('should convert unprefixed blank context lines without changing the original patch', () => {
+    const patch = {
+      hunks: [{oldStart: 1, oldLines: 3, newStart: 1, newLines: 3,
+        lines: ['-old', '+new', '', ' last', '\\ No newline at end of file']}]
+    };
+    const winPatch = unixToWin(patch);
+
+    expect(winPatch.hunks[0].lines).to.eql(['-old\r', '+new\r', '\r', ' last', '\\ No newline at end of file']);
+    expect(isUnix(patch)).to.equal(true);
+    expect(isWin(winPatch)).to.equal(true);
+    expect(winToUnix(winPatch)).to.eql(patch);
+    expect(patch.hunks[0].lines).to.eql(['-old', '+new', '', ' last', '\\ No newline at end of file']);
+  });
+
+  it('should preserve a literal CR in unprefixed context before a no-newline marker', () => {
+    const patch = {
+      hunks: [{oldStart: 1, oldLines: 2, newStart: 1, newLines: 2,
+        lines: ['-old\r', '+new\r', '\r', '\\ No newline at end of file']}]
+    };
+    const unixPatch = winToUnix(patch);
+
+    expect(unixPatch.hunks[0].lines).to.eql(['-old', '+new', '\r', '\\ No newline at end of file']);
+    expect(isUnix(unixPatch)).to.equal(true);
+    expect(isWin(patch)).to.equal(true);
+    expect(unixToWin(unixPatch)).to.eql(patch);
+  });
+
   it('unixToWin should not introduce \\r on the last line if there was no newline at EOF', () => {
     const patch = parsePatch(
       'Index: test\n'
