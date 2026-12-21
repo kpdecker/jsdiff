@@ -25,6 +25,7 @@
 - [#740](https://github.com/kpdecker/jsdiff/pull/740) **`applyPatches` no longer throws an error when passed thousands of patches in one go**. Previously, this would cause a stack overflow if `options.loadFile` and `options.patched` were synchronous.
 - [#742](https://github.com/kpdecker/jsdiff/pull/742) **`diffSentences` is faster**.
 - [#756](https://github.com/kpdecker/jsdiff/pull/756) **Patch-creation functions not longer mutate their `options` parameter** in the case where it doesn't have a `context` property.
+- [#746](https://github.com/kpdecker/jsdiff/pull/711) **Applying an empty patch now no-ops instead of throwing an error**. This allows output from tools like GNU `diff -u` or `git diff` (which simply output nothing when there are no changes) to be passed directly to `applyPatch` without you needing to check for the special case where the output is blank.
 
 ## 9.0.0
 
