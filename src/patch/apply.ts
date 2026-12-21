@@ -348,13 +348,7 @@ function applyStructuredPatch(
     let toPos: number | undefined;
     for (let maxErrors = 0; maxErrors <= fuzzFactor; maxErrors++) {
       toPos = hunk.oldStart + prevHunkOffset - 1;
-      if (hunk.oldLines === 0) {
-        // With no old lines to match, fit at the nearest available insertion point.
-        if (minLine > lines.length) {
-          return false;
-        }
-        toPos = Math.max(minLine, Math.min(toPos, lines.length));
-      }
+      toPos = Math.max(minLine, Math.min(toPos, lines.length));
       const iterator = distanceIterator(toPos, minLine, maxLine);
       for (; toPos !== undefined; toPos = iterator()) {
         hunkResult = applyHunk(hunk.lines, toPos, maxErrors);
