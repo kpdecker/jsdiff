@@ -1370,6 +1370,52 @@ describe('patch/apply', function() {
           + 'line5\n');
     });
 
+    describe('zero-context insertion bounds', function() {
+      const patch = createPatch('f', 'a\nb\nc\n', 'a\nb\nc\nx\n', undefined, undefined, {context: 0});
+
+      for (const fuzzFactor of [0, 1, 2]) {
+        it(`fits beyond-EOF insertions at the last available position with fuzz ${fuzzFactor}`, function() {
+          for (const source of ['a\n', '', '\n', 'a\n\n']) {
+            expect(applyPatch(source, patch, {fuzzFactor})).to.equal(source + 'x\n');
+          }
+        });
+      }
+
+      it('preserves valid insertion positions', function() {
+        for (const source of ['a\nb\nc\n', 'a\nb\nc\nd\n']) {
+          expect(applyPatch(source, patch)).to.equal(source.replace('c\n', 'c\nx\n'));
+        }
+      });
+
+      it('keeps EOF newline removal separate from a real final blank line', function() {
+        const noEOFNL = createPatch('f', 'a\nb\nc\n', 'a\nb\nc\nx', undefined, undefined, {context: 0});
+        expect(applyPatch('a\n\n', noEOFNL)).to.equal('a\n\nx');
+        expect(applyPatch('', noEOFNL)).to.equal('x');
+      });
+
+      it('fits insertions at EOF while preserving the absence of a final newline', function() {
+        const atEnd = createPatch('f', 'a\n', 'a\nx\n', undefined, undefined, {context: 0});
+        expect(applyPatch('a', patch)).to.equal(applyPatch('a', atEnd));
+        expect(applyPatch('a', atEnd)).to.equal('a\nx');
+      });
+
+      it('fits insertions after an earlier hunk has shifted backwards', function() {
+        const shifted = createPatch('f', 'p\nq\na\nb\nc\n', 'p\nq\nA\nb\nc\nx\n', undefined, undefined, {context: 0});
+        expect(applyPatch('a\nc\n', shifted)).to.equal('A\nc\nx\n');
+      });
+
+      it('preserves Windows line endings', function() {
+        expect(applyPatch('a\r\nb\r\nc\r\nd\r\n', patch)).to.equal('a\r\nb\r\nc\r\nx\r\nd\r\n');
+        expect(applyPatch('a\r\n', patch)).to.equal('a\r\nx\r\n');
+      });
+
+      it('keeps multiple insertion hunks in order after fitting at EOF', function() {
+        const multiple = createPatch('f', 'a\nb\nc\nd\ne\n', 'a\nx\nb\nc\nd\ne\ny\n', undefined, undefined, {context: 0});
+        expect(applyPatch('a\n', multiple)).to.equal('a\nx\ny\n');
+        expect(applyPatch('', multiple)).to.equal('x\ny\n');
+      });
+    });
+
     it('can handle an insertion before the first line', function() {
       expect(applyPatch(
           'line2\n'
@@ -1753,6 +1799,33 @@ describe('patch/apply', function() {
         + '+qux\n';
 
       expect(applyPatch(oldFile, diffFile, {fuzzFactor: 1})).to.equal(oldFile);
+    });
+
+    describe('when a no-newline marker follows an unchanged context line', () => {
+      const patch = createPatch('f', 'a', 'b\na');
+
+      it('applies when the context line is the actual final line', () => {
+        expect(applyPatch('a', patch, {fuzzFactor: 0})).to.equal('b\na');
+        expect(applyPatch('x\na', patch, {fuzzFactor: 0})).to.equal('x\nb\na');
+      });
+
+      it('rejects a non-final context line with fuzzFactor 0 (which is the default)', () => {
+        expect(applyPatch('a\nx', patch, {fuzzFactor: 0})).to.equal(false);
+        expect(applyPatch('a\nx', patch)).to.equal(false);
+      });
+
+      it('continues searching for a later context match at EOF with fuzzFactor 0', () => {
+        expect(applyPatch('a\nx\na', patch, {fuzzFactor: 0})).to.equal('a\nx\nb\na');
+      });
+
+      it('rejects an unexpected trailing newline with fuzzFactor 0', () => {
+        expect(applyPatch('a\n', patch, {fuzzFactor: 0})).to.equal(false);
+      });
+
+      it('permits EOF mismatches with a positive fuzzFactor', () => {
+        expect(applyPatch('a\nx', patch, {fuzzFactor: 1})).to.equal('b\na\nx');
+        expect(applyPatch('a\n', patch, {fuzzFactor: 1})).to.equal('b\na\n');
+      });
     });
 
     describe('when the last line is changed but both old & new version have no trailing newline...', () => {
