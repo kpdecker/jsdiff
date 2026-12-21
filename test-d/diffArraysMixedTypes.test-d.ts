@@ -1,4 +1,4 @@
-import {expectType} from 'tsd';
+import {expectType, expectError} from 'tsd';
 import Diff, {ChangeObject} from '../libesm/index.js';
 
 // Comparing arrays of different element types with a custom comparator, as
@@ -6,6 +6,8 @@ import Diff, {ChangeObject} from '../libesm/index.js';
 const result = Diff.diffArrays([1, 2, 3], ['1', '2'], {
   comparator: (oldValue, newValue) => oldValue.toString() === newValue
 });
+
+expectError(Diff.diffArrays([1, 2, 3], ['1', '2']));
 
 expectType<ChangeObject<(number | string)[]>[]>(result);
 
