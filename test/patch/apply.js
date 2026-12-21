@@ -7,6 +7,13 @@ import {expect} from 'chai';
 
 describe('patch/apply', function() {
   describe('#applyPatch', function() {
+    it('should leave the source unchanged when applying an empty patch', function() {
+      for (const source of ['', 'text', 'text\n', 'text\r\n']) {
+        expect(applyPatch(source, '')).to.equal(source);
+        expect(applyPatch(source, parsePatch(''))).to.equal(source);
+      }
+    });
+
     it('should accept parsed patches', function() {
       const patch = parsePatch(
           'Index: test\n'
@@ -42,6 +49,13 @@ describe('patch/apply', function() {
           + 'line3\n'
           + 'line4\n'
           + 'line5\n');
+    });
+
+    it('should validate fuzzFactor even for an empty patch', function() {
+      for (const fuzzFactor of [-1, 0.5, Infinity]) {
+        expect(() => applyPatch('text', '', {fuzzFactor}))
+          .to['throw']('fuzzFactor must be a non-negative integer');
+      }
     });
 
     it('should error if passed multiple indexes', function() {
@@ -355,6 +369,40 @@ describe('patch/apply', function() {
           + 'line5\n');
     });
 
+    it('should apply a patch produced by `git format-patch`', function() {
+      expect(applyPatch(
+          'line2\n'
+          + 'line3\n'
+          + 'line5\n',
+
+          'From 6e7f6fce09cfc088fe20446ebcfd02fc35541947 Mon Sep 17 00:00:00 2001\n'
+          + 'From: A U Thor <author@example.com>\n'
+          + 'Date: Fri, 23 Oct 2026 12:56:36 +0300\n'
+          + 'Subject: [PATCH] Add line4\n'
+          + '\n'
+          + '---\n'
+          + ' test | 1 +\n'
+          + ' 1 file changed, 1 insertion(+)\n'
+          + '\n'
+          + 'diff --git a/test b/test\n'
+          + 'index cc8654b..84275f9 100644\n'
+          + '--- a/test\n'
+          + '+++ b/test\n'
+          + '@@ -1,3 +1,4 @@\n'
+          + ' line2\n'
+          + ' line3\n'
+          + '+line4\n'
+          + ' line5\n'
+          + '-- \n'
+          + '2.50.1\n'
+          + '\n'))
+        .to.equal(
+          'line2\n'
+          + 'line3\n'
+          + 'line4\n'
+          + 'line5\n');
+    });
+
     it('should apply single line patches with zero context and zero removed', function() {
       expect(applyPatch(
           'line2\n'
@@ -407,6 +455,39 @@ describe('patch/apply', function() {
           + 'line2\n'
           + 'line3\n');
     });
+
+    for (const [label, sourceNewline, patchNewline] of [
+      ['Unix', '\n', '\n'],
+      ['Windows', '\r\n', '\r\n'],
+      ['Windows patch against Unix source', '\n', '\r\n']
+    ]) {
+      for (const operation of ['substitution', 'insertion']) {
+        it(`should allow an empty-line context ${operation} with fuzzFactor 1 (${label})`, function() {
+          // (Trailing '' in these arrays isn't a line; it just lets us get a trailing newline when
+          // we use .join below.)
+          const oldLines = ['a', 'b', 'c', 'd', ''];
+          const newLines = ['a', 'b', 'c', 'D', ''];
+          const sourceLines = operation === 'substitution'
+            ? ['a', '', 'c', 'd', '']
+            : ['a', 'b', '', 'c', 'd', ''];
+          const expectedLines = operation === 'substitution'
+            ? ['a', '', 'c', 'D', '']
+            : ['a', 'b', '', 'c', 'D', ''];
+          const patch = createPatch('test.txt', oldLines.join(patchNewline), newLines.join(patchNewline));
+          const source = sourceLines.join(sourceNewline);
+
+          expect(applyPatch(source, patch)).to.equal(false);
+          expect(applyPatch(source, patch, {fuzzFactor: 1})).to.equal(expectedLines.join(sourceNewline));
+        });
+      }
+    }
+
+    for (const source of ['a\nb\nc\n', 'a\nb\nc']) {
+      it(`should allow (within fuzzFactor) missing context at EOF (${JSON.stringify(source)})`, function() {
+        const patch = createPatch('test.txt', 'a\nb\nc\nd\n', 'a\nB\nc\nd\n');
+        expect(applyPatch(source, patch, {fuzzFactor: 1})).to.equal(source.replace('b', 'B'));
+      });
+    }
 
     it('should apply multi line patches with zero context and zero removed at start of file', function() {
       expect(applyPatch(
@@ -1798,6 +1879,20 @@ describe('patch/apply', function() {
   });
 
   describe('#applyPatches', function() {
+    it('should not load files when applying an empty multi-file patch', function() {
+      let completed = 0;
+      applyPatches('', {
+        loadFile() { throw new Error('No file should be loaded'); },
+        patched() { throw new Error('No file should be patched'); },
+        complete(error) {
+          expect(error).to.equal(undefined);
+          completed++;
+        }
+      });
+      expect(completed).to.equal(1);
+    });
+
+
     const patch =
           'Index: test\n'
           + '===================================================================\n'
@@ -1989,6 +2084,133 @@ foo3
           callback();
         },
         complete: done
+      });
+    });
+
+    describe('callback scheduling', function() {
+      function makePatches(count) {
+        return Array.from({length: count}, (_, i) =>
+          structuredPatch(`file${i}.txt`, `file${i}.txt`, 'before\n', 'after\n', 'old header', 'new header')
+        );
+      }
+
+      it('should synchronously apply thousands of files without overflowing the stack', function() {
+        this.timeout(10000);
+        const patches = makePatches(5000);
+        let loaded = 0, written = 0, completed = 0;
+        const loadedObjects = [];
+        applyPatches(patches, {
+          loadFile(index, callback) {
+            expect(index.oldFileName).to.equal(`file${loaded}.txt`);
+            expect(index.oldHeader).to.equal('old header');
+            loadedObjects.push(index);
+            loaded++;
+            callback(undefined, 'before\n');
+          },
+          patched(index, content, callback) {
+            expect(index).to.equal(loadedObjects[written]);
+            expect(index.newFileName).to.equal(`file${written}.txt`);
+            expect(index.newHeader).to.equal('new header');
+            expect(content).to.equal('after\n');
+            written++;
+            callback();
+          },
+          complete(error) {
+            expect(error).to.equal(undefined);
+            completed++;
+          }
+        });
+        expect(loaded).to.equal(5000);
+        expect(written).to.equal(5000);
+        expect(completed).to.equal(1);
+      });
+
+      it('should handle patches one at a time even with async callbacks', function(done) {
+        const patches = makePatches(3), events = [];
+        applyPatches(patches, {
+          loadFile(index, callback) {
+            events.push(`load ${index.oldFileName}`);
+            function respond() { callback(undefined, 'before\n'); }
+            // This delay (and similar below) ensure that, if the patches are racing, they will
+            // complete out of order. (This shouldn't happen, since they shouldn't be racing.)
+            const delay = index.oldFileName == 'file1.txt' ? 200 : 0;
+            setTimeout(respond, delay);
+          },
+          patched(index, content, callback) {
+            expect(content).to.equal('after\n');
+            events.push(`write ${index.newFileName}`);
+            function respond() { callback(); }
+            const delay = index.oldFileName == 'file1.txt' ? 200 : 0;
+            setTimeout(respond, delay);
+          },
+          complete(error) {
+            expect(events).to.deep.equal([
+              'load file0.txt', 'write file0.txt',
+              'load file1.txt', 'write file1.txt',
+              'load file2.txt', 'write file2.txt'
+            ]);
+            done(error);
+          }
+        });
+      });
+
+      it('should support mixed synchronous and asynchronous hooks in one batch', function(done) {
+        const events = [], expected = [];
+        for (let i = 0; i < 12; i++) { expected.push(`load file${i}.txt`, `write file${i}.txt`); }
+        let completed = 0;
+        applyPatches(makePatches(12), {
+          loadFile(index, callback) {
+            events.push(`load ${index.oldFileName}`);
+            const fileI = Number(index.oldFileName.slice(4, -4)) % 4;
+            function respond() { callback(undefined, 'before\n'); }
+            if (fileI === 1 || fileI === 3) { setTimeout(respond, 0); } else { respond(); }
+          },
+          patched(index, content, callback) {
+            events.push(`write ${index.newFileName}`);
+            expect(content).to.equal('after\n');
+            const fileI = Number(index.newFileName.slice(4, -4)) % 4;
+            function respond() { callback(); }
+            if (fileI === 2 || fileI === 3) { setTimeout(respond, 0); } else { respond(); }
+          },
+          complete(error) {
+            expect(events).to.deep.equal(expected);
+            expect(++completed).to.equal(1);
+            done(error);
+          }
+        });
+      });
+
+      it('should complete an empty patch array synchronously', function() {
+        let completed = 0;
+        applyPatches([], {
+          loadFile() { throw new Error('No files should load'); },
+          patched() { throw new Error('No files should be patched'); },
+          complete(error) {
+            expect(error).to.equal(undefined);
+            completed++;
+          }
+        });
+        expect(completed).to.equal(1);
+      });
+
+      it('should leave failed-patch handling to the patched callback', function() {
+        const results = [];
+        let completed = 0;
+        applyPatches(makePatches(2), {
+          loadFile(index, callback) {
+            callback(undefined, index.oldFileName === 'file0.txt' ? 'different\n' : 'before\n');
+          },
+          patched(index, content, callback) {
+            results.push(content);
+            callback();
+          },
+          complete(error) {
+            expect(error).to.equal(undefined);
+            completed++;
+          }
+        });
+        expect(results).to.deep.equal([false, 'after\n']);
+        expect(completed).to.equal(1);
       });
     });
   });
