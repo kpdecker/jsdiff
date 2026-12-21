@@ -69,6 +69,18 @@ export function applyPatch(
     throw new Error('applyPatch only works with a single input.');
   }
 
+  // If `patch` was e.g. an empty string output by `diff -u somefile completelyidenticalfile`,
+  // then pass a no-hunk patch to `applyStructuredPatch` so it no-ops after validating `options`.
+  if (patches.length == 0) {
+    patches = [{
+      oldFileName: undefined,
+      newFileName: undefined,
+      oldHeader: undefined,
+      newHeader: undefined,
+      hunks: []
+    }];
+  }
+
   return applyStructuredPatch(source, patches[0], options);
 }
 
