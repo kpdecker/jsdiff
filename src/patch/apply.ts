@@ -99,12 +99,10 @@ function applyStructuredPatch(
 
   // Apply the diff to the input
   const lines = source.split('\n'),
-        hunks = patch.hunks,
-        compareLine = options.compareLine || ((lineNumber, line, operation, patchContent) => line === patchContent),
-        fuzzFactor = options.fuzzFactor || 0;
+    hunks = patch.hunks,
+    compareLine = options.compareLine || ((lineNumber, line, operation, patchContent) => line === patchContent),
+    fuzzFactor = options.fuzzFactor || 0;
   let minLine = 0;
-  // split also leaves an empty placeholder when the source itself is empty.
-  let hasTrailingEmptySentinel = lines[lines.length - 1] === '';
 
   if (fuzzFactor < 0 || !Number.isInteger(fuzzFactor)) {
     throw new Error('fuzzFactor must be a non-negative integer');
@@ -115,47 +113,62 @@ function applyStructuredPatch(
     return source;
   }
 
-  // Before anything else, handle EOFNL insertion/removal. If the patch tells us to make a change
-  // to the EOFNL that is redundant/impossible - i.e. to remove a newline that's not there, or add a
-  // newline that already exists - then we either return false and fail to apply the patch (if
-  // fuzzFactor is 0) or simply ignore the problem and do nothing (if fuzzFactor is >0).
-  // If we do need to remove/add a newline at EOF, this will always be in the final hunk:
   let prevLine = '',
-      removeEOFNL = false,
-      addEOFNL = false;
+    newNoNlAtEof = false,
+    oldNoNlAtEof = false;
+
+  // Parse "No newline at end of file" lines
   for (let i = 0; i < hunks[hunks.length - 1].lines.length; i++) {
     const line = hunks[hunks.length - 1].lines[i];
     if (line[0] == '\\') {
       if (prevLine[0] == '+') {
-        removeEOFNL = true;
+        newNoNlAtEof = true;
       } else if (prevLine[0] == '-') {
-        addEOFNL = true;
+        oldNoNlAtEof = true;
+      } else {
+        newNoNlAtEof = true;
+        oldNoNlAtEof = true;
       }
     }
     prevLine = line;
   }
-  if (removeEOFNL) {
-    if (addEOFNL) {
-      // This means the final line gets changed but doesn't have a trailing newline in either the
-      // original or patched version. In that case, we do nothing if fuzzFactor > 0, and if
-      // fuzzFactor is 0, we simply validate that the source file has no trailing newline.
-      if (!fuzzFactor && lines[lines.length - 1] == '') {
-        return false;
-      }
-    } else if (lines[lines.length - 1] == '') {
-      lines.pop();
-      hasTrailingEmptySentinel = false;
-    } else if (!fuzzFactor) {
+
+  const sourceHadNlAtEof = lines[lines.length - 1] == '';
+  // Validation - if we have NO fuzz factor, and...
+  if (!fuzzFactor) {
+    // ... the patch says source has no newline at EOF while source actually has one, then fail:
+    if (oldNoNlAtEof && sourceHadNlAtEof) {
       return false;
     }
-  } else if (addEOFNL) {
-    if (lines[lines.length - 1] != '') {
-      lines.push('');
-      hasTrailingEmptySentinel = true;
-    } else if (!fuzzFactor) {
+    // ... patch tells us to remove the newline at EOF, but `source` doesn't have one, then fail:
+    if (!oldNoNlAtEof && newNoNlAtEof && !sourceHadNlAtEof) {
       return false;
     }
+    // Note that there is no scenario where the patch definitively tells us that the old and new
+    // files both have a newline at EOF, because this is indistinguishable from a patch where no
+    // hunk ever reaches the end of the file. That is why the case immediately above is limited
+    // only to patches that tell us to REMOVE a trailing NL that doesn't exist. One might expect
+    // to also encounter patches that explicitly tell us that a trailing NL was present without
+    // telling us to remove it, but actually, such a patch cannot exist.
   }
+
+  // Before doing insertions or deletions, remove the trailing empty string from `lines`.
+  // It isn't really a line; it just indicated that there was a NL at EOF.
+  if (sourceHadNlAtEof) {
+    lines.pop();
+  }
+
+  // Record whether, at the end of the patching process, we need to append a newline at EOF.
+  // We might do this either
+  // 1. to insert a NL the patch tells us to OR
+  // 2. to preserve a NL already present in `source`, if the patch doesn't tell us to remove it
+  // (If BOTH conditions 1 and 2 are true - i.e. we're in fuzzy mode being told to add a trailing
+  // newline to a source that already has one) we'll still only add one trailing NL, not two.)
+  const addNewlineAtEofAfterFinishingHunks =
+    // Condition 1: Patch tells us to add a NL at EOF
+    (oldNoNlAtEof && !newNoNlAtEof) ||
+    // Condition 2: We had a NL at EOF already, and no reason to remove it
+    (sourceHadNlAtEof && (oldNoNlAtEof == newNoNlAtEof));
 
   // Used for memoisation in applyHunk; see the implementation.
   let failedHunkMatches: Map<string, number>;
@@ -258,6 +271,11 @@ function applyStructuredPatch(
         nConsecutiveOldContextLines++;
         patchedLines[patchedLinesLength] = lines[toPos];
         if (compareLine(toPos + 1, lines[toPos], operation, content)) {
+          // Only if we've got no fuzz factor, strictly enforce that a context line the patch says
+          // is the non-newline-terminated last line of the file really is precisely that:
+          if (!fuzzFactor && hunkLines[hunkLinesI + 1]?.[0] === '\\' && toPos !== lines.length - 1) {
+            return null;
+          }
           patchedLinesLength++;
           lastContextLineMatched = true;
           nextContextLineMustMatch = false;
@@ -332,12 +350,10 @@ function applyStructuredPatch(
       toPos = hunk.oldStart + prevHunkOffset - 1;
       if (hunk.oldLines === 0) {
         // With no old lines to match, fit at the nearest available insertion point.
-        // The final split element represents the EOF newline, not another line.
-        const lastInsertionPos = lines.length - (hasTrailingEmptySentinel ? 1 : 0);
-        if (minLine > lastInsertionPos) {
+        if (minLine > lines.length) {
           return false;
         }
-        toPos = Math.max(minLine, Math.min(toPos, lastInsertionPos));
+        toPos = Math.max(minLine, Math.min(toPos, lines.length));
       }
       const iterator = distanceIterator(toPos, minLine, maxLine);
       for (; toPos !== undefined; toPos = iterator()) {
@@ -378,6 +394,10 @@ function applyStructuredPatch(
   // Copy over the rest of the lines from the old text
   for (let i = minLine; i < lines.length; i++) {
     resultLines.push(lines[i]);
+  }
+
+  if (addNewlineAtEofAfterFinishingHunks) {
+    resultLines.push('');
   }
 
   return resultLines.join('\n');

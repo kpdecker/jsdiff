@@ -1800,6 +1800,33 @@ describe('patch/apply', function() {
       expect(applyPatch(oldFile, diffFile, {fuzzFactor: 1})).to.equal(oldFile);
     });
 
+    describe('when a no-newline marker follows an unchanged context line', () => {
+      const patch = createPatch('f', 'a', 'b\na');
+
+      it('applies when the context line is the actual final line', () => {
+        expect(applyPatch('a', patch, {fuzzFactor: 0})).to.equal('b\na');
+        expect(applyPatch('x\na', patch, {fuzzFactor: 0})).to.equal('x\nb\na');
+      });
+
+      it('rejects a non-final context line with fuzzFactor 0 (which is the default)', () => {
+        expect(applyPatch('a\nx', patch, {fuzzFactor: 0})).to.equal(false);
+        expect(applyPatch('a\nx', patch)).to.equal(false);
+      });
+
+      it('continues searching for a later context match at EOF with fuzzFactor 0', () => {
+        expect(applyPatch('a\nx\na', patch, {fuzzFactor: 0})).to.equal('a\nx\nb\na');
+      });
+
+      it('rejects an unexpected trailing newline with fuzzFactor 0', () => {
+        expect(applyPatch('a\n', patch, {fuzzFactor: 0})).to.equal(false);
+      });
+
+      it('permits EOF mismatches with a positive fuzzFactor', () => {
+        expect(applyPatch('a\nx', patch, {fuzzFactor: 1})).to.equal('b\na\nx');
+        expect(applyPatch('a\n', patch, {fuzzFactor: 1})).to.equal('b\na\n');
+      });
+    });
+
     describe('when the last line is changed but both old & new version have no trailing newline...', () => {
       const diffFile = 'Index: file.txt\n' +
         '===================================================================\n' +
