@@ -1404,7 +1404,8 @@ describe('patch/apply', function() {
         expect(applyPatch('a\nc\n', shifted)).to.equal('A\nc\nx\n');
       });
 
-      it('preserves Windows line endings when fitting at EOF', function() {
+      it('preserves Windows line endings', function() {
+        expect(applyPatch('a\r\nb\r\nc\r\nd\r\n', patch)).to.equal('a\r\nb\r\nc\r\nx\r\nd\r\n');
         expect(applyPatch('a\r\n', patch)).to.equal('a\r\nx\r\n');
       });
 
