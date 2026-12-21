@@ -23,6 +23,8 @@
 - [#740](https://github.com/kpdecker/jsdiff/pull/740) **`applyPatches` no longer throws an error when passed thousands of patches in one go**. Previously, this would cause a stack overflow if `options.loadFile` and `options.patched` were synchronous.
 - [#742](https://github.com/kpdecker/jsdiff/pull/742) **`diffSentences` is faster**.
 - [#756](https://github.com/kpdecker/jsdiff/pull/756) **Patch-creation functions not longer mutate their `options` parameter** in the case where it doesn't have a `context` property.
+- [#761](https://github.com/kpdecker/jsdiff/pull/761) **`parsePatch` now tolerates a completely empty hunk line (i.e. with no leading space) at the end of a patch** and treats it as a context line, just like it does at any other place in the patch.
+
 
 ## 9.0.0
 
