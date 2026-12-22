@@ -72,6 +72,10 @@ export interface CallbackOptionAbortable<T> {
 interface DiffArraysOptions<T, U = T> extends CommonDiffOptions {
   comparator?: (a: T, b: U) => boolean,
 }
+/** Makes `comparator` mandatory, as it must be when diffing arrays with different element types. */
+export interface ComparatorOption<T, U> {
+  comparator: (a: T, b: U) => boolean
+}
 export interface DiffArraysOptionsNonabortable<T, U = T> extends DiffArraysOptions<T, U> {
   /**
    * If provided, the diff will be computed in async mode to avoid blocking the event loop while the diff is calculated.
