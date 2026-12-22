@@ -688,7 +688,7 @@ describe('patch/apply', function() {
       })).to.equal('start\none\ntwo\nkeep\nreplacement\nend\n');
     });
 
-    it('should not compare a missing deletion line during fuzzy matching', function() {
+    it('should not compare a missing deletion line to undefined', function() {
       const patch = createPatch('test.txt', 'a', '');
 
       expect(applyPatch('x', patch, {
@@ -700,7 +700,7 @@ describe('patch/apply', function() {
       })).to.equal(false);
     });
 
-    it('should compare blank lines but not missing context during fuzzy matching', function() {
+    it('should compare blank lines but never compare to undefined during fuzzy matching', function() {
       const patch = createPatch('test.txt', 'a\nb\n\nc\nd\n', 'a\nB\n\nc\nd\n');
       const blankLineComparisons = [];
 
