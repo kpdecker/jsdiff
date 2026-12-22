@@ -1127,7 +1127,7 @@ line3
         + '-line3\n'
         + '+line3b\n';
 
-      expect(() => {parsePatch(patchStr);}).to.throw('Hunk at line 3 contained invalid line \r');
+      expect(() => {parsePatch(patchStr);}).to['throw']('Hunk at line 3 contained invalid line \r');
     });
 
     it('should emit a useful error message if the final hunk of the patch file ends prematurely', () => {
