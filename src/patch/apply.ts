@@ -350,10 +350,16 @@ function applyStructuredPatch(
     const maxLine = lines.length - hunk.oldLines + fuzzFactor;
     let toPos: number | undefined;
     for (let maxErrors = 0; maxErrors <= fuzzFactor; maxErrors++) {
-      toPos = hunk.oldStart + prevHunkOffset - 1;
-      toPos = Math.max(minLine, Math.min(toPos, lines.length));
-      const iterator = distanceIterator(toPos, minLine, maxLine);
-      for (; toPos !== undefined; toPos = iterator()) {
+      // If e.g. the previous hunk was fit 20 lines later than where the patch said it should fit,
+      // then start trying to fit THIS hunk 20 lines later than where the patch says, too...
+      let fitStart = hunk.oldStart + prevHunkOffset - 1;
+
+      // ... except, if that start point would make the hunk spill over past the end of the file,
+      // adjust the start point for our search to look at the last place it could possibly fit
+      // with no fuzzing:
+      fitStart = Math.min(fitStart, lines.length - hunk.oldLines);
+
+      for (toPos of distanceIterator(fitStart, minLine, maxLine)) {
         hunkResult = applyHunk(hunk.lines, toPos, maxErrors);
         if (hunkResult) {
           break;
