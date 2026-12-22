@@ -1359,7 +1359,7 @@ describe('patch/apply', function() {
           return line === content;
         }
       })).to.equal('prefix\n'.repeat(10) + 'new\n');
-      expect(comparisons).to.equal(2);
+      expect(comparisons).to.equal(1);
     });
 
     it('should succeed when hunk needs a negative offset', function() {
