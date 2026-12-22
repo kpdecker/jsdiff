@@ -25,6 +25,10 @@ export function parsePatch(uniDiff: string): StructuredPatch[] {
     diffstr.pop();
   }
 
+  // In a patch that uses Windows line endings throughout, a blank context line whose leading space
+  // has been stripped (e.g. by an editor trimming trailing whitespace) is '\r' rather than ''.
+  const isWindowsPatch = diffstr.length > 0 && diffstr.every(line => line.endsWith('\r'));
+
   let i = 0;
 
   // These helper functions identify line types that can appear between files
@@ -52,6 +56,13 @@ export function parsePatch(uniDiff: string): StructuredPatch[] {
   // Matches `@@ ...` hunk header lines.
   function isHunkHeader(line: string): boolean {
     return (/^@@\s/).test(line);
+  }
+
+  // Matches the `-- ` line that `git format-patch` writes after the last
+  // hunk of each patch email, before the email's signature (by default, the
+  // Git version number).
+  function isEmailSignatureSeparator(line: string): boolean {
+    return line === '-- ';
   }
 
   function parseIndex() {
@@ -398,7 +409,7 @@ export function parsePatch(uniDiff: string): StructuredPatch[] {
               bytes.push(parseInt(s.substring(j + 1, j + 4), 8));
               j += 4;
             }
-            result += new TextDecoder('utf-8').decode(new Uint8Array(bytes));
+            result += new TextDecoder('utf-8', {ignoreBOM: true}).decode(new Uint8Array(bytes));
             continue; // j already points at the next character
           }
           // Note that in C, there are also three kinds of hex escape sequences:
@@ -477,7 +488,8 @@ export function parsePatch(uniDiff: string): StructuredPatch[] {
       i < diffstr.length && (removeCount < hunk.oldLines || addCount < hunk.newLines || diffstr[i]?.startsWith('\\'));
       i++
     ) {
-      const operation = (diffstr[i].length == 0 && i != (diffstr.length - 1)) ? ' ' : diffstr[i][0];
+      const isBlankContextLine = diffstr[i] === '' || (isWindowsPatch && diffstr[i] === '\r');
+      const operation = isBlankContextLine ? ' ' : diffstr[i][0];
       if (operation === '+' || operation === '-' || operation === ' ' || operation === '\\') {
         hunk.lines.push(diffstr[i]);
 
@@ -518,9 +530,10 @@ export function parsePatch(uniDiff: string): StructuredPatch[] {
     // were exhausted. If the very next line starts with ' ', '+', or '-',
     // the hunk's line counts were probably wrong — unless it's a file
     // header (--- or +++), which legitimately appears immediately after a
-    // hunk in multi-file diffs without Index lines.
+    // hunk in multi-file diffs without Index lines, or the `-- ` line that
+    // precedes the signature at the end of a `git format-patch` email.
     if (i < diffstr.length && diffstr[i] && (/^[+ -]/).test(diffstr[i])
-        && !isFileHeader(diffstr[i])) {
+        && !isFileHeader(diffstr[i]) && !isEmailSignatureSeparator(diffstr[i])) {
       throw new Error(
         'Hunk at line ' + (chunkHeaderIndex + 1)
         + ' has more lines than expected (expected '

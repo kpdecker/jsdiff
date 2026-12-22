@@ -7,6 +7,13 @@ import {expect} from 'chai';
 
 describe('patch/apply', function() {
   describe('#applyPatch', function() {
+    it('should leave the source unchanged when applying an empty patch', function() {
+      for (const source of ['', 'text', 'text\n', 'text\r\n']) {
+        expect(applyPatch(source, '')).to.equal(source);
+        expect(applyPatch(source, parsePatch(''))).to.equal(source);
+      }
+    });
+
     it('should accept parsed patches', function() {
       const patch = parsePatch(
           'Index: test\n'
@@ -42,6 +49,13 @@ describe('patch/apply', function() {
           + 'line3\n'
           + 'line4\n'
           + 'line5\n');
+    });
+
+    it('should validate fuzzFactor even for an empty patch', function() {
+      for (const fuzzFactor of [-1, 0.5, Infinity]) {
+        expect(() => applyPatch('text', '', {fuzzFactor}))
+          .to['throw']('fuzzFactor must be a non-negative integer');
+      }
     });
 
     it('should error if passed multiple indexes', function() {
@@ -355,6 +369,40 @@ describe('patch/apply', function() {
           + 'line5\n');
     });
 
+    it('should apply a patch produced by `git format-patch`', function() {
+      expect(applyPatch(
+          'line2\n'
+          + 'line3\n'
+          + 'line5\n',
+
+          'From 6e7f6fce09cfc088fe20446ebcfd02fc35541947 Mon Sep 17 00:00:00 2001\n'
+          + 'From: A U Thor <author@example.com>\n'
+          + 'Date: Fri, 23 Oct 2026 12:56:36 +0300\n'
+          + 'Subject: [PATCH] Add line4\n'
+          + '\n'
+          + '---\n'
+          + ' test | 1 +\n'
+          + ' 1 file changed, 1 insertion(+)\n'
+          + '\n'
+          + 'diff --git a/test b/test\n'
+          + 'index cc8654b..84275f9 100644\n'
+          + '--- a/test\n'
+          + '+++ b/test\n'
+          + '@@ -1,3 +1,4 @@\n'
+          + ' line2\n'
+          + ' line3\n'
+          + '+line4\n'
+          + ' line5\n'
+          + '-- \n'
+          + '2.50.1\n'
+          + '\n'))
+        .to.equal(
+          'line2\n'
+          + 'line3\n'
+          + 'line4\n'
+          + 'line5\n');
+    });
+
     it('should apply single line patches with zero context and zero removed', function() {
       expect(applyPatch(
           'line2\n'
@@ -407,6 +455,39 @@ describe('patch/apply', function() {
           + 'line2\n'
           + 'line3\n');
     });
+
+    for (const [label, sourceNewline, patchNewline] of [
+      ['Unix', '\n', '\n'],
+      ['Windows', '\r\n', '\r\n'],
+      ['Windows patch against Unix source', '\n', '\r\n']
+    ]) {
+      for (const operation of ['substitution', 'insertion']) {
+        it(`should allow an empty-line context ${operation} with fuzzFactor 1 (${label})`, function() {
+          // (Trailing '' in these arrays isn't a line; it just lets us get a trailing newline when
+          // we use .join below.)
+          const oldLines = ['a', 'b', 'c', 'd', ''];
+          const newLines = ['a', 'b', 'c', 'D', ''];
+          const sourceLines = operation === 'substitution'
+            ? ['a', '', 'c', 'd', '']
+            : ['a', 'b', '', 'c', 'd', ''];
+          const expectedLines = operation === 'substitution'
+            ? ['a', '', 'c', 'D', '']
+            : ['a', 'b', '', 'c', 'D', ''];
+          const patch = createPatch('test.txt', oldLines.join(patchNewline), newLines.join(patchNewline));
+          const source = sourceLines.join(sourceNewline);
+
+          expect(applyPatch(source, patch)).to.equal(false);
+          expect(applyPatch(source, patch, {fuzzFactor: 1})).to.equal(expectedLines.join(sourceNewline));
+        });
+      }
+    }
+
+    for (const source of ['a\nb\nc\n', 'a\nb\nc']) {
+      it(`should allow (within fuzzFactor) missing context at EOF (${JSON.stringify(source)})`, function() {
+        const patch = createPatch('test.txt', 'a\nb\nc\nd\n', 'a\nB\nc\nd\n');
+        expect(applyPatch(source, patch, {fuzzFactor: 1})).to.equal(source.replace('b', 'B'));
+      });
+    }
 
     it('should apply multi line patches with zero context and zero removed at start of file', function() {
       expect(applyPatch(
@@ -1303,6 +1384,52 @@ describe('patch/apply', function() {
           + 'line5\n');
     });
 
+    describe('zero-context insertion bounds', function() {
+      const patch = createPatch('f', 'a\nb\nc\n', 'a\nb\nc\nx\n', undefined, undefined, {context: 0});
+
+      for (const fuzzFactor of [0, 1, 2]) {
+        it(`fits beyond-EOF insertions at the last available position with fuzz ${fuzzFactor}`, function() {
+          for (const source of ['a\n', '', '\n', 'a\n\n']) {
+            expect(applyPatch(source, patch, {fuzzFactor})).to.equal(source + 'x\n');
+          }
+        });
+      }
+
+      it('preserves valid insertion positions', function() {
+        for (const source of ['a\nb\nc\n', 'a\nb\nc\nd\n']) {
+          expect(applyPatch(source, patch)).to.equal(source.replace('c\n', 'c\nx\n'));
+        }
+      });
+
+      it('keeps EOF newline removal separate from a real final blank line', function() {
+        const noEOFNL = createPatch('f', 'a\nb\nc\n', 'a\nb\nc\nx', undefined, undefined, {context: 0});
+        expect(applyPatch('a\n\n', noEOFNL)).to.equal('a\n\nx');
+        expect(applyPatch('', noEOFNL)).to.equal('x');
+      });
+
+      it('fits insertions at EOF while preserving the absence of a final newline', function() {
+        const atEnd = createPatch('f', 'a\n', 'a\nx\n', undefined, undefined, {context: 0});
+        expect(applyPatch('a', patch)).to.equal(applyPatch('a', atEnd));
+        expect(applyPatch('a', atEnd)).to.equal('a\nx');
+      });
+
+      it('fits insertions after an earlier hunk has shifted backwards', function() {
+        const shifted = createPatch('f', 'p\nq\na\nb\nc\n', 'p\nq\nA\nb\nc\nx\n', undefined, undefined, {context: 0});
+        expect(applyPatch('a\nc\n', shifted)).to.equal('A\nc\nx\n');
+      });
+
+      it('preserves Windows line endings', function() {
+        expect(applyPatch('a\r\nb\r\nc\r\nd\r\n', patch)).to.equal('a\r\nb\r\nc\r\nx\r\nd\r\n');
+        expect(applyPatch('a\r\n', patch)).to.equal('a\r\nx\r\n');
+      });
+
+      it('keeps multiple insertion hunks in order after fitting at EOF', function() {
+        const multiple = createPatch('f', 'a\nb\nc\nd\ne\n', 'a\nx\nb\nc\nd\ne\ny\n', undefined, undefined, {context: 0});
+        expect(applyPatch('a\n', multiple)).to.equal('a\nx\ny\n');
+        expect(applyPatch('', multiple)).to.equal('x\ny\n');
+      });
+    });
+
     it('can handle an insertion before the first line', function() {
       expect(applyPatch(
           'line2\n'
@@ -1533,21 +1660,7 @@ describe('patch/apply', function() {
         .to.equal('');
     });
 
-    it('should correctly apply a Unix patch whose final added line ends with a literal \\r (no newline at EOF) to a Windows file', () => {
-      // Regression test for bug fixed in https://github.com/kpdecker/jsdiff/pull/701
-      // The patch is Unix-style (no \\r\\n line endings), but the added line's content ends with a
-      // literal '\\r' because the new file has no trailing newline. autoConvertLineEndings must
-      // recognise the patch as Unix (not Windows), convert it to match the CRLF source, and apply
-      // it correctly — without dropping the literal '\\r'. Previously, isUnix() returned false for
-      // such a patch, so no conversion was attempted and applyPatch returned false.
-      const oldFileUnix = 'line1\nline2\n';
-      const newFileUnix = 'line1\nline3\r'; // final line has literal CR and no trailing newline
-      const patch = structuredPatch('test', 'test', oldFileUnix, newFileUnix, undefined, undefined, {context: 0});
-      const oldFileWin = 'line1\r\nline2\r\n';
-      expect(applyPatch(oldFileWin, patch)).to.equal('line1\r\nline3\r');
-    });
-
-    it('should automatically convert a patch with Unix file endings to Windows when patching a Windows file', () => {
+    it('should apply a Unix patch to a Windows file', () => {
       const oldFile = 'foo\r\nbar\r\nbaz\r\nqux\r\n';
       const diffFile =
         'Index: testFileName\n'
@@ -1564,7 +1677,7 @@ describe('patch/apply', function() {
       expect(applyPatch(oldFile, diffFile)).to.equal('foo\r\nnew\r\ntwo\r\nthree\r\nqux\r\n');
     });
 
-    it('should automatically convert a patch with Windows file endings to Unix when patching a Unix file', () => {
+    it('should apply a Windows patch to a Unix file', () => {
       const oldFile = 'foo\nbar\nbaz\nqux\n';
       const diffFile =
         'Index: testFileName\r\n'
@@ -1579,6 +1692,51 @@ describe('patch/apply', function() {
         + '+three\r\n';
 
       expect(applyPatch(oldFile, diffFile)).to.equal('foo\nnew\ntwo\nthree\nqux\n');
+    });
+
+    it('should correctly apply a Unix patch whose final added line ends with a literal \\r (no newline at EOF) to a Windows file', () => {
+      // Regression test for bug fixed in https://github.com/kpdecker/jsdiff/pull/701
+      // The patch is Unix-style (no \\r\\n line endings), but the added line's content ends with a
+      // literal '\\r' because the new file has no trailing newline. autoConvertLineEndings must
+      // recognise the patch as Unix (not Windows), convert it to match the CRLF source, and apply
+      // it correctly — without dropping the literal '\\r'. Previously, isUnix() returned false for
+      // such a patch, so no conversion was attempted and applyPatch returned false.
+      const oldFileUnix = 'line1\nline2\n';
+      const newFileUnix = 'line1\nline3\r'; // final line has literal CR and no trailing newline
+      const patch = structuredPatch('test', 'test', oldFileUnix, newFileUnix, undefined, undefined, {context: 0});
+      const oldFileWin = 'line1\r\nline2\r\n';
+      expect(applyPatch(oldFileWin, patch)).to.equal('line1\r\nline3\r');
+    });
+
+    it('should apply a Unix patch with a blank context line missing its leading space to a Windows file', () => {
+      // The blank context line below has had its leading space stripped, e.g. by an editor that
+      // trims trailing whitespace. parsePatch accepts this, and the patch applies to a Unix file.
+      const diffFile =
+        '--- testFileName\n'
+        + '+++ testFileName\n'
+        + '@@ -1,3 +1,3 @@\n'
+        + ' foo\n'
+        + '\n'
+        + '-bar\n'
+        + '+baz\n';
+
+      expect(applyPatch('foo\n\nbar\n', diffFile)).to.equal('foo\n\nbaz\n');
+      expect(applyPatch('foo\r\n\r\nbar\r\n', diffFile)).to.equal('foo\r\n\r\nbaz\r\n');
+    });
+
+    it('should apply a Windows patch with a blank context line missing its leading space', () => {
+      // As above, but the patch uses Windows line endings, so the stripped line is just '\r'.
+      const diffFile =
+        '--- testFileName\r\n'
+        + '+++ testFileName\r\n'
+        + '@@ -1,3 +1,3 @@\r\n'
+        + ' foo\r\n'
+        + '\r\n'
+        + '-bar\r\n'
+        + '+baz\r\n';
+
+      expect(applyPatch('foo\r\n\r\nbar\r\n', diffFile)).to.equal('foo\r\n\r\nbaz\r\n');
+      expect(applyPatch('foo\n\nbar\n', diffFile)).to.equal('foo\n\nbaz\n');
     });
 
     it('should leave line endings in the patch alone if the target file has mixed file endings, even if this means the patch does not apply', () => {
@@ -1688,6 +1846,33 @@ describe('patch/apply', function() {
       expect(applyPatch(oldFile, diffFile, {fuzzFactor: 1})).to.equal(oldFile);
     });
 
+    describe('when a no-newline marker follows an unchanged context line', () => {
+      const patch = createPatch('f', 'a', 'b\na');
+
+      it('applies when the context line is the actual final line', () => {
+        expect(applyPatch('a', patch, {fuzzFactor: 0})).to.equal('b\na');
+        expect(applyPatch('x\na', patch, {fuzzFactor: 0})).to.equal('x\nb\na');
+      });
+
+      it('rejects a non-final context line with fuzzFactor 0 (which is the default)', () => {
+        expect(applyPatch('a\nx', patch, {fuzzFactor: 0})).to.equal(false);
+        expect(applyPatch('a\nx', patch)).to.equal(false);
+      });
+
+      it('continues searching for a later context match at EOF with fuzzFactor 0', () => {
+        expect(applyPatch('a\nx\na', patch, {fuzzFactor: 0})).to.equal('a\nx\nb\na');
+      });
+
+      it('rejects an unexpected trailing newline with fuzzFactor 0', () => {
+        expect(applyPatch('a\n', patch, {fuzzFactor: 0})).to.equal(false);
+      });
+
+      it('permits EOF mismatches with a positive fuzzFactor', () => {
+        expect(applyPatch('a\nx', patch, {fuzzFactor: 1})).to.equal('b\na\nx');
+        expect(applyPatch('a\n', patch, {fuzzFactor: 1})).to.equal('b\na\n');
+      });
+    });
+
     describe('when the last line is changed but both old & new version have no trailing newline...', () => {
       const diffFile = 'Index: file.txt\n' +
         '===================================================================\n' +
@@ -1767,6 +1952,20 @@ describe('patch/apply', function() {
   });
 
   describe('#applyPatches', function() {
+    it('should not load files when applying an empty multi-file patch', function() {
+      let completed = 0;
+      applyPatches('', {
+        loadFile() { throw new Error('No file should be loaded'); },
+        patched() { throw new Error('No file should be patched'); },
+        complete(error) {
+          expect(error).to.equal(undefined);
+          completed++;
+        }
+      });
+      expect(completed).to.equal(1);
+    });
+
+
     const patch =
           'Index: test\n'
           + '===================================================================\n'
@@ -1958,6 +2157,133 @@ foo3
           callback();
         },
         complete: done
+      });
+    });
+
+    describe('callback scheduling', function() {
+      function makePatches(count) {
+        return Array.from({length: count}, (_, i) =>
+          structuredPatch(`file${i}.txt`, `file${i}.txt`, 'before\n', 'after\n', 'old header', 'new header')
+        );
+      }
+
+      it('should synchronously apply thousands of files without overflowing the stack', function() {
+        this.timeout(10000);
+        const patches = makePatches(5000);
+        let loaded = 0, written = 0, completed = 0;
+        const loadedObjects = [];
+        applyPatches(patches, {
+          loadFile(index, callback) {
+            expect(index.oldFileName).to.equal(`file${loaded}.txt`);
+            expect(index.oldHeader).to.equal('old header');
+            loadedObjects.push(index);
+            loaded++;
+            callback(undefined, 'before\n');
+          },
+          patched(index, content, callback) {
+            expect(index).to.equal(loadedObjects[written]);
+            expect(index.newFileName).to.equal(`file${written}.txt`);
+            expect(index.newHeader).to.equal('new header');
+            expect(content).to.equal('after\n');
+            written++;
+            callback();
+          },
+          complete(error) {
+            expect(error).to.equal(undefined);
+            completed++;
+          }
+        });
+        expect(loaded).to.equal(5000);
+        expect(written).to.equal(5000);
+        expect(completed).to.equal(1);
+      });
+
+      it('should handle patches one at a time even with async callbacks', function(done) {
+        const patches = makePatches(3), events = [];
+        applyPatches(patches, {
+          loadFile(index, callback) {
+            events.push(`load ${index.oldFileName}`);
+            function respond() { callback(undefined, 'before\n'); }
+            // This delay (and similar below) ensure that, if the patches are racing, they will
+            // complete out of order. (This shouldn't happen, since they shouldn't be racing.)
+            const delay = index.oldFileName == 'file1.txt' ? 200 : 0;
+            setTimeout(respond, delay);
+          },
+          patched(index, content, callback) {
+            expect(content).to.equal('after\n');
+            events.push(`write ${index.newFileName}`);
+            function respond() { callback(); }
+            const delay = index.oldFileName == 'file1.txt' ? 200 : 0;
+            setTimeout(respond, delay);
+          },
+          complete(error) {
+            expect(events).to.deep.equal([
+              'load file0.txt', 'write file0.txt',
+              'load file1.txt', 'write file1.txt',
+              'load file2.txt', 'write file2.txt'
+            ]);
+            done(error);
+          }
+        });
+      });
+
+      it('should support mixed synchronous and asynchronous hooks in one batch', function(done) {
+        const events = [], expected = [];
+        for (let i = 0; i < 12; i++) { expected.push(`load file${i}.txt`, `write file${i}.txt`); }
+        let completed = 0;
+        applyPatches(makePatches(12), {
+          loadFile(index, callback) {
+            events.push(`load ${index.oldFileName}`);
+            const fileI = Number(index.oldFileName.slice(4, -4)) % 4;
+            function respond() { callback(undefined, 'before\n'); }
+            if (fileI === 1 || fileI === 3) { setTimeout(respond, 0); } else { respond(); }
+          },
+          patched(index, content, callback) {
+            events.push(`write ${index.newFileName}`);
+            expect(content).to.equal('after\n');
+            const fileI = Number(index.newFileName.slice(4, -4)) % 4;
+            function respond() { callback(); }
+            if (fileI === 2 || fileI === 3) { setTimeout(respond, 0); } else { respond(); }
+          },
+          complete(error) {
+            expect(events).to.deep.equal(expected);
+            expect(++completed).to.equal(1);
+            done(error);
+          }
+        });
+      });
+
+      it('should complete an empty patch array synchronously', function() {
+        let completed = 0;
+        applyPatches([], {
+          loadFile() { throw new Error('No files should load'); },
+          patched() { throw new Error('No files should be patched'); },
+          complete(error) {
+            expect(error).to.equal(undefined);
+            completed++;
+          }
+        });
+        expect(completed).to.equal(1);
+      });
+
+      it('should leave failed-patch handling to the patched callback', function() {
+        const results = [];
+        let completed = 0;
+        applyPatches(makePatches(2), {
+          loadFile(index, callback) {
+            callback(undefined, index.oldFileName === 'file0.txt' ? 'different\n' : 'before\n');
+          },
+          patched(index, content, callback) {
+            results.push(content);
+            callback();
+          },
+          complete(error) {
+            expect(error).to.equal(undefined);
+            completed++;
+          }
+        });
+        expect(results).to.deep.equal([false, 'after\n']);
+        expect(completed).to.equal(1);
       });
     });
   });
