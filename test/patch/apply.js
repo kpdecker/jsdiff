@@ -1349,6 +1349,19 @@ describe('patch/apply', function() {
       );
     });
 
+    it('skips nonexistent search positions when the old file was much longer', function() {
+      const prefix = 'prefix\n'.repeat(1000);
+      const patch = createPatch('f', prefix + 'old\n', prefix + 'new\n', undefined, undefined, {context: 0});
+      let comparisons = 0;
+      expect(applyPatch('prefix\n'.repeat(10) + 'old\n', patch, {
+        compareLine(lineNumber, line, operation, content) {
+          comparisons++;
+          return line === content;
+        }
+      })).to.equal('prefix\n'.repeat(10) + 'new\n');
+      expect(comparisons).to.equal(1);
+    });
+
     it('should succeed when hunk needs a negative offset', function() {
       expect(applyPatch(
           'line1\n'
