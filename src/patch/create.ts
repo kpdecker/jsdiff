@@ -3,10 +3,11 @@ import type { StructuredPatch, DiffLinesOptionsAbortable, DiffLinesOptionsNonabo
 
 /**
  * Returns true if the filename contains characters that require C-style
- * quoting (as used by Git and GNU diffutils in diff output).
+ * quoting (as used by Git and GNU diffutils in diff output), or if it
+ * contains leading or trailing spaces (in which case GNU `diff -u`, though
+ * not Git, will also quote the filename).
  */
 function needsQuoting(s: string): boolean {
-  // Preserve boundary spaces when file headers are parsed with whitespace trimming.
   if (s.startsWith(' ') || s.endsWith(' ')) {
     return true;
   }
