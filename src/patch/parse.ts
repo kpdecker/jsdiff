@@ -285,8 +285,9 @@ export function parsePatch(uniDiff: string): StructuredPatch[] {
    * undefined in the output.
    */
   function parseGitDiffHeader(line: string): { oldFileName: string, newFileName: string } | null {
-    // Strip the "diff --git " prefix
-    const rest = line.substring('diff --git '.length);
+    // Strip the "diff --git " prefix, and the CR left over if the patch has
+    // Windows line endings
+    const rest = line.substring('diff --git '.length).replace(/\r$/, '');
 
     // Handle quoted paths: "a/path" "b/path"
     // Git quotes paths when they contain characters like newlines, tabs,
