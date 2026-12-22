@@ -29,7 +29,7 @@
 - [#747](https://github.com/kpdecker/jsdiff/pull/747) **`applyPatch` will no longer apply a zero-context insertion-only hunk beyond the end of the file**. Previously, if such a hunk's position was far beyond the end of the source file being patched, `applyPatch` would add lots of blank lines to allow the insertion to happen at the index specified in the patch.
 - [#761](https://github.com/kpdecker/jsdiff/pull/761) **`parsePatch` now tolerates a completely empty hunk line (i.e. with no leading space) at the end of a patch** and treats it as a context line, just like it does at any other place in the patch.
 - [#760](https://github.com/kpdecker/jsdiff/pull/760) **Blank context lines whose leading space has been stripped (e.g. by an editor trimming trailing whitespace) are now handled in patches with Windows line endings too**. `parsePatch` accepts such a line, which is just `\r` in a patch that uses Windows line endings throughout, and `applyPatch` treats it as a context line.
-- **`parsePatch` no longer leaves a `\r` on the end of filenames taken from a `diff --git` line** in a patch with Windows line endings. This affected files with no `---`/`+++` or `rename to`/`copy to` lines, such as mode-only changes, binary changes and empty new files.
+- [#770](https://github.com/kpdecker/jsdiff/pull/770) **`parsePatch` no longer leaves a `\r` on the end of filenames taken from a `diff --git` line** in a patch with Windows line endings. This affected files with no `---`/`+++` or `rename to`/`copy to` lines, such as mode-only changes, binary changes and empty new files.
 
 ## 9.0.0
 
