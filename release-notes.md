@@ -31,6 +31,7 @@
 - [#761](https://github.com/kpdecker/jsdiff/pull/761) **`parsePatch` now tolerates a completely empty hunk line (i.e. with no leading space) at the end of a patch** and treats it as a context line, just like it does at any other place in the patch.
 - [#760](https://github.com/kpdecker/jsdiff/pull/760) **Blank context lines whose leading space has been stripped (e.g. by an editor trimming trailing whitespace) are now handled in patches with Windows line endings too**. `parsePatch` accepts such a line, which is just `\r` in a patch that uses Windows line endings throughout, and `applyPatch` treats it as a context line.
 - [#749](https://github.com/kpdecker/jsdiff/pull/749) **Filenames with leading or trailing spaces get quoted in patch headers now.** This makes our patch-generation consistent with `diff -u`, and also means that `parsePatch` can parse the patches that `createPatch` outputs without dropping leading and trailing spaces from filenames.
+- [#758](https://github.com/kpdecker/jsdiff/pull/758) **The compareLine option of `applyPatch` never gets called with a `line` value of `undefined`, now.** Previously, jsdiff could try to fit a hunk at a location near the end of the file being patched and then, when the hunk overflowed the end of the file, pass `undefined` to `compareLine`.
 
 ## 9.0.0
 

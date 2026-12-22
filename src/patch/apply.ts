@@ -17,7 +17,7 @@ export interface ApplyPatchOptions {
    */
   autoConvertLineEndings?: boolean,
   /**
-   * Callback used to compare to given lines to determine if they should be considered equal when patching.
+   * Callback used to compare an existing source line with a patch line to determine whether they match.
    * Defaults to strict equality but may be overridden to provide fuzzier comparison.
    * Should return false if the lines should be rejected.
    */
@@ -237,17 +237,18 @@ function applyStructuredPatch(
       const hunkLine = hunkLines[hunkLinesI],
           isUnprefixedBlankLine = hunkLine === '' || hunkLine === '\r',
           operation = isUnprefixedBlankLine ? ' ' : hunkLine[0],
-          content = isUnprefixedBlankLine ? hunkLine : hunkLine.substr(1);
+          content = isUnprefixedBlankLine ? hunkLine : hunkLine.substr(1),
+          sourceLine = lines[toPos];
 
       if (operation === '-') {
-        if (compareLine(toPos + 1, lines[toPos], operation, content)) {
+        if (sourceLine !== undefined && compareLine(toPos + 1, sourceLine, operation, content)) {
           toPos++;
           nConsecutiveOldContextLines = 0;
         } else {
-          if (!maxErrors || lines[toPos] == null) {
+          if (!maxErrors || sourceLine === undefined) {
             return null;
           }
-          patchedLines[patchedLinesLength] = lines[toPos];
+          patchedLines[patchedLinesLength] = sourceLine;
           return applyHunk(
             hunkLines,
             toPos + 1,
@@ -272,8 +273,8 @@ function applyStructuredPatch(
 
       if (operation === ' ') {
         nConsecutiveOldContextLines++;
-        patchedLines[patchedLinesLength] = lines[toPos];
-        if (compareLine(toPos + 1, lines[toPos], operation, content)) {
+        patchedLines[patchedLinesLength] = sourceLine;
+        if (sourceLine !== undefined && compareLine(toPos + 1, sourceLine, operation, content)) {
           // Only if we've got no fuzz factor, strictly enforce that a context line the patch says
           // is the non-newline-terminated last line of the file really is precisely that:
           if (!fuzzFactor && hunkLines[hunkLinesI + 1]?.[0] === '\\' && toPos !== lines.length - 1) {
@@ -295,7 +296,7 @@ function applyStructuredPatch(
           // The first two options are of course only possible if the line from lines is non-null -
           // i.e. only option 3 is possible if we've overrun the end of the old file.
           return (
-            lines[toPos] != null && (
+            sourceLine !== undefined && (
               applyHunk(
                 hunkLines,
                 toPos + 1,
