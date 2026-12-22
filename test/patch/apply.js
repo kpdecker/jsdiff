@@ -1828,6 +1828,31 @@ describe('patch/apply', function() {
       });
     });
 
+    describe('when a no-newline marker follows a context line that additions follow', () => {
+      // The context line is the final line of the old file (hence the marker), but not of the
+      // new file, since additions follow it. The marker therefore says nothing about whether
+      // the new file ends with a newline.
+      const patch = '--- f\n'
+        + '+++ f\n'
+        + '@@ -1 +1,2 @@\n'
+        + ' a\n'
+        + '\\ No newline at end of file\n'
+        + '+x\n';
+
+      it('keeps the trailing newline of the added final line', () => {
+        expect(applyPatch('a', patch)).to.equal('a\nx\n');
+        expect(applyPatch('y\na', patch)).to.equal('y\na\nx\n');
+      });
+
+      it('still honours a marker after the added final line', () => {
+        expect(applyPatch('a', patch + '\\ No newline at end of file\n')).to.equal('a\nx');
+      });
+
+      it('rejects an unexpected trailing newline in the source', () => {
+        expect(applyPatch('a\n', patch)).to.equal(false);
+      });
+    });
+
     describe('when the last line is changed but both old & new version have no trailing newline...', () => {
       const diffFile = 'Index: file.txt\n' +
         '===================================================================\n' +

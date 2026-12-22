@@ -126,8 +126,18 @@ function applyStructuredPatch(
       } else if (prevLine[0] == '-') {
         oldNoNlAtEof = true;
       } else {
-        newNoNlAtEof = true;
+        // The marker follows a context line, which belongs to both files. It only tells us
+        // the new file has no newline at EOF if that context line is also the new file's
+        // final line - which it isn't when additions (and no further old-file lines) follow
+        // it in the hunk, since then it is merely the old file's final line and the new
+        // file continues past it.
         oldNoNlAtEof = true;
+        const remainingLines = hunks[hunks.length - 1].lines.slice(i + 1);
+        const additionsFollow = remainingLines.some(l => l[0] == '+');
+        const oldLinesFollow = remainingLines.some(l => l[0] == '-' || l[0] == ' ' || l.length == 0);
+        if (!additionsFollow || oldLinesFollow) {
+          newNoNlAtEof = true;
+        }
       }
     }
     prevLine = line;
