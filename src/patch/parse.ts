@@ -488,8 +488,7 @@ export function parsePatch(uniDiff: string): StructuredPatch[] {
       i < diffstr.length && (removeCount < hunk.oldLines || addCount < hunk.newLines || diffstr[i]?.startsWith('\\'));
       i++
     ) {
-      const isBlankContextLine = (diffstr[i] === '' || (isWindowsPatch && diffstr[i] === '\r'))
-        && i != (diffstr.length - 1);
+      const isBlankContextLine = diffstr[i] === '' || (isWindowsPatch && diffstr[i] === '\r');
       const operation = isBlankContextLine ? ' ' : diffstr[i][0];
       if (operation === '+' || operation === '-' || operation === ' ' || operation === '\\') {
         hunk.lines.push(diffstr[i]);

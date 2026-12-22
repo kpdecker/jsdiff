@@ -5,6 +5,10 @@ import {expect} from 'chai';
 
 describe('patch/parse', function() {
   describe('#parse', function() {
+    it('should parse an empty patch as an empty array', function() {
+      expect(parsePatch('')).to.eql([]);
+    });
+
     it('should parse basic patches', function() {
       expect(parsePatch(
 `@@ -1,3 +1,4 @@
@@ -26,6 +30,11 @@ describe('patch/parse', function() {
             }
           ]
         }]);
+    });
+    it('should parse a stripped blank context line at the end of the final hunk', function() {
+      // GNU diff --suppress-blank-empty omits the space on empty context lines.
+      expect(parsePatch('@@ -1,2 +1,2 @@\n-old\n+new\n\n')[0].hunks[0].lines)
+        .to.eql(['-old', '+new', '']);
     });
     it('should parse single line hunks', function() {
       expect(parsePatch(
