@@ -1,5 +1,5 @@
 import Diff from './base.js';
-import type {ChangeObject, DiffArraysOptionsNonabortable, CallbackOptionNonabortable, DiffArraysOptionsAbortable, DiffCallbackNonabortable, CallbackOptionAbortable} from '../types.js';
+import type {ChangeObject, DiffArraysOptionsNonabortable, CallbackOptionNonabortable, DiffArraysOptionsAbortable, DiffCallbackNonabortable, CallbackOptionAbortable, ComparatorOption} from '../types.js';
 
 class ArrayDiff<T> extends Diff<T, Array<T>> {
   tokenize(value: Array<T>) {
@@ -46,10 +46,31 @@ export function diffArrays<T>(
   newArr: T[],
   options?: DiffArraysOptionsNonabortable<T>
 ): ChangeObject<T[]>[]
-export function diffArrays<T>(
+// The two arrays may only have different element types if a custom comparator is provided:
+export function diffArrays<T, U>(
   oldArr: T[],
-  newArr: T[],
+  newArr: U[],
+  options: DiffArraysOptionsAbortable<T, U> & ComparatorOption<T, U> & CallbackOptionAbortable<(T | U)[]>
+): undefined
+export function diffArrays<T, U>(
+  oldArr: T[],
+  newArr: U[],
+  options: DiffArraysOptionsNonabortable<T, U> & ComparatorOption<T, U> & CallbackOptionNonabortable<(T | U)[]>
+): undefined
+export function diffArrays<T, U>(
+  oldArr: T[],
+  newArr: U[],
+  options: DiffArraysOptionsAbortable<T, U> & ComparatorOption<T, U>
+): ChangeObject<(T | U)[]>[] | undefined
+export function diffArrays<T, U>(
+  oldArr: T[],
+  newArr: U[],
+  options: DiffArraysOptionsNonabortable<T, U> & ComparatorOption<T, U>
+): ChangeObject<(T | U)[]>[]
+export function diffArrays<T, U>(
+  oldArr: T[],
+  newArr: U[],
   options?: any
-): undefined | ChangeObject<T[]>[] {
+): undefined | ChangeObject<(T | U)[]>[] {
   return arrayDiff.diff(oldArr, newArr, options);
 }
