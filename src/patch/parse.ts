@@ -25,6 +25,10 @@ export function parsePatch(uniDiff: string): StructuredPatch[] {
     diffstr.pop();
   }
 
+  // In a patch that uses Windows line endings throughout, a blank context line whose leading space
+  // has been stripped (e.g. by an editor trimming trailing whitespace) is '\r' rather than ''.
+  const isWindowsPatch = diffstr.length > 0 && diffstr.every(line => line.endsWith('\r'));
+
   let i = 0;
 
   // These helper functions identify line types that can appear between files
@@ -484,7 +488,8 @@ export function parsePatch(uniDiff: string): StructuredPatch[] {
       i < diffstr.length && (removeCount < hunk.oldLines || addCount < hunk.newLines || diffstr[i]?.startsWith('\\'));
       i++
     ) {
-      const operation = diffstr[i].length === 0 ? ' ' : diffstr[i][0];
+      const isBlankContextLine = diffstr[i] === '' || (isWindowsPatch && diffstr[i] === '\r');
+      const operation = isBlankContextLine ? ' ' : diffstr[i][0];
       if (operation === '+' || operation === '-' || operation === ' ' || operation === '\\') {
         hunk.lines.push(diffstr[i]);
 

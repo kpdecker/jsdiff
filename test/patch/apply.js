@@ -1646,21 +1646,7 @@ describe('patch/apply', function() {
         .to.equal('');
     });
 
-    it('should correctly apply a Unix patch whose final added line ends with a literal \\r (no newline at EOF) to a Windows file', () => {
-      // Regression test for bug fixed in https://github.com/kpdecker/jsdiff/pull/701
-      // The patch is Unix-style (no \\r\\n line endings), but the added line's content ends with a
-      // literal '\\r' because the new file has no trailing newline. autoConvertLineEndings must
-      // recognise the patch as Unix (not Windows), convert it to match the CRLF source, and apply
-      // it correctly — without dropping the literal '\\r'. Previously, isUnix() returned false for
-      // such a patch, so no conversion was attempted and applyPatch returned false.
-      const oldFileUnix = 'line1\nline2\n';
-      const newFileUnix = 'line1\nline3\r'; // final line has literal CR and no trailing newline
-      const patch = structuredPatch('test', 'test', oldFileUnix, newFileUnix, undefined, undefined, {context: 0});
-      const oldFileWin = 'line1\r\nline2\r\n';
-      expect(applyPatch(oldFileWin, patch)).to.equal('line1\r\nline3\r');
-    });
-
-    it('should automatically convert a patch with Unix file endings to Windows when patching a Windows file', () => {
+    it('should apply a Unix patch to a Windows file', () => {
       const oldFile = 'foo\r\nbar\r\nbaz\r\nqux\r\n';
       const diffFile =
         'Index: testFileName\n'
@@ -1677,7 +1663,7 @@ describe('patch/apply', function() {
       expect(applyPatch(oldFile, diffFile)).to.equal('foo\r\nnew\r\ntwo\r\nthree\r\nqux\r\n');
     });
 
-    it('should automatically convert a patch with Windows file endings to Unix when patching a Unix file', () => {
+    it('should apply a Windows patch to a Unix file', () => {
       const oldFile = 'foo\nbar\nbaz\nqux\n';
       const diffFile =
         'Index: testFileName\r\n'
@@ -1692,6 +1678,51 @@ describe('patch/apply', function() {
         + '+three\r\n';
 
       expect(applyPatch(oldFile, diffFile)).to.equal('foo\nnew\ntwo\nthree\nqux\n');
+    });
+
+    it('should correctly apply a Unix patch whose final added line ends with a literal \\r (no newline at EOF) to a Windows file', () => {
+      // Regression test for bug fixed in https://github.com/kpdecker/jsdiff/pull/701
+      // The patch is Unix-style (no \\r\\n line endings), but the added line's content ends with a
+      // literal '\\r' because the new file has no trailing newline. autoConvertLineEndings must
+      // recognise the patch as Unix (not Windows), convert it to match the CRLF source, and apply
+      // it correctly — without dropping the literal '\\r'. Previously, isUnix() returned false for
+      // such a patch, so no conversion was attempted and applyPatch returned false.
+      const oldFileUnix = 'line1\nline2\n';
+      const newFileUnix = 'line1\nline3\r'; // final line has literal CR and no trailing newline
+      const patch = structuredPatch('test', 'test', oldFileUnix, newFileUnix, undefined, undefined, {context: 0});
+      const oldFileWin = 'line1\r\nline2\r\n';
+      expect(applyPatch(oldFileWin, patch)).to.equal('line1\r\nline3\r');
+    });
+
+    it('should apply a Unix patch with a blank context line missing its leading space to a Windows file', () => {
+      // The blank context line below has had its leading space stripped, e.g. by an editor that
+      // trims trailing whitespace. parsePatch accepts this, and the patch applies to a Unix file.
+      const diffFile =
+        '--- testFileName\n'
+        + '+++ testFileName\n'
+        + '@@ -1,3 +1,3 @@\n'
+        + ' foo\n'
+        + '\n'
+        + '-bar\n'
+        + '+baz\n';
+
+      expect(applyPatch('foo\n\nbar\n', diffFile)).to.equal('foo\n\nbaz\n');
+      expect(applyPatch('foo\r\n\r\nbar\r\n', diffFile)).to.equal('foo\r\n\r\nbaz\r\n');
+    });
+
+    it('should apply a Windows patch with a blank context line missing its leading space', () => {
+      // As above, but the patch uses Windows line endings, so the stripped line is just '\r'.
+      const diffFile =
+        '--- testFileName\r\n'
+        + '+++ testFileName\r\n'
+        + '@@ -1,3 +1,3 @@\r\n'
+        + ' foo\r\n'
+        + '\r\n'
+        + '-bar\r\n'
+        + '+baz\r\n';
+
+      expect(applyPatch('foo\r\n\r\nbar\r\n', diffFile)).to.equal('foo\r\n\r\nbaz\r\n');
+      expect(applyPatch('foo\n\nbar\n', diffFile)).to.equal('foo\n\nbaz\n');
     });
 
     it('should leave line endings in the patch alone if the target file has mixed file endings, even if this means the patch does not apply', () => {

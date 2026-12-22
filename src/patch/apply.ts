@@ -232,9 +232,12 @@ function applyStructuredPatch(
     let nConsecutiveOldContextLines = 0;
     let nextContextLineMustMatch = false;
     for (; hunkLinesI < hunkLines.length; hunkLinesI++) {
+      // A blank context line whose leading space was stripped is '' (or '\r' in a Windows patch),
+      // and its whole value is the content of the blank line.
       const hunkLine = hunkLines[hunkLinesI],
-          operation = (hunkLine.length > 0 ? hunkLine[0] : ' '),
-          content = (hunkLine.length > 0 ? hunkLine.substr(1) : hunkLine);
+          isUnprefixedBlankLine = hunkLine === '' || hunkLine === '\r',
+          operation = isUnprefixedBlankLine ? ' ' : hunkLine[0],
+          content = isUnprefixedBlankLine ? hunkLine : hunkLine.substr(1);
 
       if (operation === '-') {
         if (compareLine(toPos + 1, lines[toPos], operation, content)) {
