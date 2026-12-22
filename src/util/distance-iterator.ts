@@ -3,11 +3,11 @@
 // For [0, 4], with start of 2, this will iterate 3, 1, 4, 0.
 export default function(start: number, minLine: number, maxLine: number): () => number | undefined {
   // Use boundary cursors outside the range, avoiding large-coordinate subtraction.
-  if (start < minLine) {
+  if (start <= minLine) {
     let next = minLine;
     return () => next <= maxLine ? next++ : undefined;
   }
-  if (start > maxLine) {
+  if (start >= maxLine) {
     let next = maxLine;
     return () => next >= minLine ? next-- : undefined;
   }
