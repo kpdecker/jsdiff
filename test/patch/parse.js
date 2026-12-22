@@ -31,6 +31,11 @@ describe('patch/parse', function() {
           ]
         }]);
     });
+    it('should parse a stripped blank context line at the end of the final hunk', function() {
+      // GNU diff --suppress-blank-empty omits the space on empty context lines.
+      expect(parsePatch('@@ -1,2 +1,2 @@\n-old\n+new\n\n')[0].hunks[0].lines)
+        .to.eql(['-old', '+new', '']);
+    });
     it('should parse single line hunks', function() {
       expect(parsePatch(
 `@@ -1 +1 @@
@@ -1090,6 +1095,39 @@ line3
 
       // eslint-disable-next-line dot-notation
       expect(() => {parsePatch(patchStr);}).to.throw('Hunk at line 5 contained invalid line line3');
+    });
+
+    it('should accept a blank context line stripped to \\r in a patch with Windows line endings', () => {
+      // The blank context line has had its leading space stripped, e.g. by an editor trimming
+      // trailing whitespace, leaving just the \r of the Windows line ending.
+      const patchStr =
+        '--- test\r\n'
+        + '+++ test\r\n'
+        + '@@ -1,3 +1,3 @@\r\n'
+        + ' line1\r\n'
+        + '\r\n'
+        + '-line3\r\n'
+        + '+line3b\r\n';
+
+      expect(parsePatch(patchStr)[0].hunks[0].lines).to.deep.equal([
+        ' line1\r',
+        '\r',
+        '-line3\r',
+        '+line3b\r'
+      ]);
+    });
+
+    it('should not accept a line of just \\r as a context line in a patch without Windows line endings', () => {
+      const patchStr =
+        '--- test\n'
+        + '+++ test\n'
+        + '@@ -1,3 +1,3 @@\n'
+        + ' line1\n'
+        + '\r\n'
+        + '-line3\n'
+        + '+line3b\n';
+
+      expect(() => {parsePatch(patchStr);}).to['throw']('Hunk at line 3 contained invalid line \r');
     });
 
     it('should emit a useful error message if the final hunk of the patch file ends prematurely', () => {
