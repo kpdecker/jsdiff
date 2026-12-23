@@ -454,6 +454,12 @@ export default class Diff<
       newValues.add(newNormalized[i]);
     }
 
+    // With no prefix or discarded tokens, the skeleton would just copy both inputs.
+    if (prefixLen === 0 && oldValues.size === newValues.size && !oldValues.has(NaN as TokenT)
+        && !newValues.has(NaN as TokenT) && [...oldValues].every(value => newValues.has(value))) {
+      return undefined;
+    }
+
     // Set equality agrees with === except for NaN, which never matches and must be dropped even
     // if it occurs on both sides. Remember where each retained token sat in its input.
     function buildSkeleton(norm: TokenT[], otherValues: Set<TokenT>) {
