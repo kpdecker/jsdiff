@@ -14,6 +14,17 @@ describe('patch/apply', function() {
       }
     });
 
+    it('should reject structured hunks without additions or removals', function() {
+      for (const hunk of [
+        {oldStart: 2, oldLines: 1, newStart: 2, newLines: 1, lines: [' b']},
+        {oldStart: 2, oldLines: 0, newStart: 2, newLines: 0, lines: []}
+      ]) {
+        const patch = {hunks: [hunk]};
+        expect(() => applyPatch('a\nb\nc\n', patch)).to['throw']('Patch hunk contains no changes');
+        expect(() => applyPatch('a\nb\nc\n', patch, {fuzzFactor: 1})).to['throw']('Patch hunk contains no changes');
+      }
+    });
+
     it('should accept parsed patches', function() {
       const patch = parsePatch(
           'Index: test\n'

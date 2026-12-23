@@ -9,6 +9,12 @@ describe('patch/parse', function() {
       expect(parsePatch('')).to.eql([]);
     });
 
+    it('should reject context-only and empty hunks', function() {
+      expect(() => parsePatch('@@ -2 +2 @@\n b\n')).to['throw']('Hunk at line 1 contains no changes');
+      expect(() => parsePatch('@@ -2,0 +2,0 @@\n')).to['throw']('Hunk at line 1 contains no changes');
+      expect(() => parsePatch('@@ -1 +1 @@\n ')).to['throw']('Hunk at line 1 contains no changes');
+    });
+
     it('should parse basic patches', function() {
       expect(parsePatch(
 `@@ -1,3 +1,4 @@
@@ -802,7 +808,7 @@ more garbage
     });
 
     it('should perform sanity checks on line numbers', function() {
-      parsePatch('@@ -1 +1 @@');
+      parsePatch('@@ -1 +1 @@\n-old\n+new');
 
       expect(function() {
         parsePatch('@@ -1 +1,4 @@');
