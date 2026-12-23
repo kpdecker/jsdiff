@@ -102,6 +102,14 @@ export function hasOnlyUnixLineEndings(string: string): boolean {
   return !string.includes('\r\n') && string.includes('\n');
 }
 
+// Test the whole segment: "b\ufeff" and "1\u202f234" contain whitespace
+// but are words. Keep marks and format characters attached to spaces (#664).
+// Some extenders, e.g. halfwidth voiced marks and skin tones, aren't marks
+// in the Unicode general category sense.
+export function isWhitespaceSegment(part: string): boolean {
+  return (/^\s[\s\p{M}\p{Cf}\p{Grapheme_Extend}\p{Emoji_Modifier}]*$/u).test(part);
+}
+
 /**
  * Split a string into segments using a word segmenter, merging consecutive
  * segments if they are both whitespace segments. Whitespace segments can
@@ -113,14 +121,16 @@ export function hasOnlyUnixLineEndings(string: string): boolean {
  * merges consecutive segments of whitespace into a single part.
  */
 export function segment(string: string, segmenter: Intl.Segmenter): string[] {
-  const parts = [];
-  for (const segmentObj of Array.from(segmenter.segment(string))) {
-    const segment = segmentObj.segment;
-    if (parts.length && (/\s/).test(parts[parts.length - 1]) && (/\s/).test(segment)) {
+  const parts: string[] = [];
+  let previousWasWhitespace = false;
+  for (const {segment} of segmenter.segment(string)) {
+    const whitespace = isWhitespaceSegment(segment);
+    if (previousWasWhitespace && whitespace) {
       parts[parts.length - 1] += segment;
     } else {
       parts.push(segment);
     }
+    previousWasWhitespace = whitespace;
   }
   return parts;
 }
@@ -189,7 +199,7 @@ export function leadingAndTrailingWs(
   const segments = segment(string, segmenter);
   const firstSeg = segments[0];
   const lastSeg = segments[segments.length - 1];
-  const head = (/\s/).test(firstSeg) ? firstSeg : '';
-  const tail = (/\s/).test(lastSeg) ? lastSeg : '';
+  const head = isWhitespaceSegment(firstSeg) ? firstSeg : '';
+  const tail = isWhitespaceSegment(lastSeg) ? lastSeg : '';
   return [head, tail];
 }

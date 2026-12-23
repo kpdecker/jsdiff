@@ -1,4 +1,4 @@
-import {longestCommonPrefix, longestCommonSuffix, replacePrefix, replaceSuffix, removePrefix, removeSuffix, maximumOverlap, leadingWs, trailingWs} from '../../libesm/util/string.js';
+import {longestCommonPrefix, longestCommonSuffix, replacePrefix, replaceSuffix, removePrefix, removeSuffix, maximumOverlap, leadingWs, trailingWs, segment} from '../../libesm/util/string.js';
 import {expect} from 'chai';
 
 describe('#longestCommonPrefix', function() {
@@ -86,6 +86,37 @@ describe('#maximumOverlap', function() {
     expect(maximumOverlap('uiopasdfgh', 'qwertyuiop')).to.equal('');
     expect(maximumOverlap('x   ', '  x')).to.equal('  ');
     expect(maximumOverlap('', '')).to.equal('');
+  });
+});
+
+describe('#segment', function() {
+  const segmenter = new Intl.Segmenter('en', { granularity: 'word' });
+
+  it('preserves a word containing a BOM between whitespace segments', () => {
+    expect(segment('a b\ufeff \u0300İ', segmenter)).to.deep.equal(['a', ' ', 'b\ufeff', ' \u0300', 'İ']);
+  });
+
+  it('merges adjacent whitespace including a standalone BOM and marks attached to spaces', () => {
+    const spaces = '\ufeff\t\r\n\u00a0\u0300\u0301\u3000';
+    expect(segment(spaces + 'a', segmenter)).to.deep.equal([spaces, 'a']);
+    expect(leadingWs(spaces + 'a', segmenter)).to.equal(spaces);
+    expect(trailingWs('a ' + spaces, segmenter)).to.equal(' ' + spaces);
+  });
+
+  it('keeps modifiers attached to a space even when they are not Unicode marks', () => {
+    const japanese = new Intl.Segmenter('ja', { granularity: 'word' });
+    for (const modifier of ['\uff9e', '\uff9f', '\u{1f3fb}']) {
+      const space = ' ' + modifier;
+      expect(leadingWs(space + 'b', japanese)).to.equal(space);
+      expect(segment('a' + space + ' b', japanese)).to.deep.equal(['a', space + ' ', 'b']);
+    }
+  });
+
+  it('does not strip a whole word or punctuation just because it contains whitespace', () => {
+    for (const part of ['b\ufeff', '!\ufeff', '\u202fabc', '1\u202f234']) {
+      expect(leadingWs(part, segmenter)).to.equal('');
+      expect(trailingWs(part, segmenter)).to.equal('');
+    }
   });
 });
 

@@ -1,6 +1,6 @@
 import Diff from './base.js';
 import type { ChangeObject, CallbackOptionAbortable, CallbackOptionNonabortable, DiffCallbackNonabortable, DiffWordsOptionsAbortable, DiffWordsOptionsNonabortable} from '../types.js';
-import { longestCommonPrefix, longestCommonSuffix, replacePrefix, replaceSuffix, removePrefix, removeSuffix, maximumOverlap, leadingWs, trailingWs, leadingAndTrailingWs, segment } from '../util/string.js';
+import { longestCommonPrefix, longestCommonSuffix, replacePrefix, replaceSuffix, removePrefix, removeSuffix, maximumOverlap, leadingWs, trailingWs, leadingAndTrailingWs, segment, isWhitespaceSegment } from '../util/string.js';
 
 // Based on https://en.wikipedia.org/wiki/Latin_script_in_Unicode
 //
@@ -51,7 +51,6 @@ const extendedWordChars = 'a-zA-Z0-9_\\u{AD}\\u{C0}-\\u{D6}\\u{D8}-\\u{F6}\\u{F8
 // tokens.
 const tokenizeIncludingWhitespace = new RegExp(`[${extendedWordChars}]+|\\s+|[^${extendedWordChars}]`, 'ug');
 
-
 class WordDiff extends Diff<string, string> {
   normalizeToken(token: string, options: DiffWordsOptionsAbortable | DiffWordsOptionsNonabortable) {
     return super.normalizeToken(token, options)
@@ -67,11 +66,8 @@ class WordDiff extends Diff<string, string> {
       if (segmenter.resolvedOptions().granularity != 'word') {
         throw new Error('The segmenter passed must have a granularity of "word"');
       }
-      // We want `parts` to be an array whose elements alternate between being
-      // pure whitespace and being pure non-whitespace. This is ALMOST what the
-      // segments returned by a word-based Intl.Segmenter already look like,
-      // but not quite - see explanation in the docs of our custom segment()
-      // function.
+      // Merge consecutive whitespace segments before attaching them to
+      // the tokens on either side.
       parts = segment(value, segmenter);
     } else {
       parts = value.match(tokenizeIncludingWhitespace) || [];
@@ -79,13 +75,13 @@ class WordDiff extends Diff<string, string> {
     const tokens: string[] = [];
     let prevPart: string | null = null;
     parts.forEach(part => {
-      if ((/\s/).test(part)) {
+      if (isWhitespaceSegment(part)) {
         if (prevPart == null) {
           tokens.push(part);
         } else {
           tokens.push(tokens.pop() + part);
         }
-      } else if (prevPart != null && (/\s/).test(prevPart)) {
+      } else if (prevPart != null && isWhitespaceSegment(prevPart)) {
         if (tokens[tokens.length - 1] == prevPart) {
           tokens.push(tokens.pop() + part);
         } else {
@@ -100,7 +96,7 @@ class WordDiff extends Diff<string, string> {
     return tokens;
   }
 
-  join(tokens: string[]) {
+  join(tokens: string[], options: DiffWordsOptionsAbortable | DiffWordsOptionsNonabortable = {}) {
     // Tokens being joined here will always have appeared consecutively in the
     // same text, so we can simply strip off the leading whitespace from all the
     // tokens except the first (and except any whitespace-only tokens - but such
@@ -110,7 +106,7 @@ class WordDiff extends Diff<string, string> {
       if (i == 0) {
         return token;
       } else {
-        return token.replace((/^\s+/), '');
+        return token.substring(leadingWs(token, options.intlSegmenter).length);
       }
     }).join('');
   }
@@ -141,7 +137,7 @@ class WordDiff extends Diff<string, string> {
         groupedChanges.push({
           added: currentGroup[0].added,
           removed: currentGroup[0].removed,
-          value: this.join(currentGroup.map(change => change.value)),
+          value: this.join(currentGroup.map(change => change.value), options),
           count: currentGroup.length
         });
         currentGroup = [change];
@@ -150,7 +146,7 @@ class WordDiff extends Diff<string, string> {
     groupedChanges.push({
       added: currentGroup[0].added,
       removed: currentGroup[0].removed,
-      value: this.join(currentGroup.map(change => change.value)),
+      value: this.join(currentGroup.map(change => change.value), options),
       count: currentGroup.length
     });
 
