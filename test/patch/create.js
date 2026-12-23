@@ -1009,6 +1009,31 @@ describe('patch/create', function() {
       expect(parsed.newFileName).to.equal('b/file ');
     });
 
+    it('ends the file headers with a tab if the filename contains a space, like Git', function() {
+      const patch = structuredPatch('my old file.txt', 'new.txt', 'old\n', 'new\n');
+      expect(formatPatch(patch, FILE_HEADERS_ONLY)).to.equal(
+        '--- my old file.txt\t\n'
+        + '+++ new.txt\n'
+        + '@@ -1,1 +1,1 @@\n'
+        + '-old\n'
+        + '+new\n'
+      );
+
+      const [parsed] = parsePatch(formatPatch(patch));
+      expect(parsed.oldFileName).to.equal('my old file.txt');
+      expect(parsed.oldHeader).to.equal('');
+      expect(formatPatch(parsed)).to.equal(formatPatch(patch));
+    });
+
+    it('does not add a second tab if there is a header, nor a tab after a quoted filename', function() {
+      const lines = formatPatch(
+        structuredPatch('my file.txt', 'my "file".txt', 'old\n', 'new\n', 'header'),
+        FILE_HEADERS_ONLY
+      ).split('\n');
+      expect(lines[0]).to.equal('--- my file.txt\theader');
+      expect(lines[1]).to.equal('+++ "my \\"file\\".txt"');
+    });
+
     it('should generate a patch string from an input diff', function() {
       const res = formatPatch(structuredPatch(
         'oldfile', 'newfile',
