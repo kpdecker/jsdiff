@@ -1,5 +1,9 @@
 # Release Notes
 
+## 10.0.1
+
+Just 10.0.0 without the big .yarn folder that I included in the 10.0.0 release by mistake. Sorry!
+
 ## 10.0.0
 
 Many performance improvements (including fixing potential denial-of-service vulns), significant correctness improvements to patch-generation and patch-applying functions, plus many minor correctness improvements. A full list of changes:
