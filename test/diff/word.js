@@ -345,14 +345,17 @@ describe('WordDiff', function() {
         { count: 1, added: false, removed: false, value: '。' }
       ]);
 
-      // Example 2: Should understand that a colon in the middle of a word is not a word break in
-      // Finnish (see https://stackoverflow.com/a/76402021/1709587)
+      // Example 2: Follow the supplied Finnish segmenter. Some implementations
+      // keep USA:n together, while others break at the colon.
       const finnishSegmenter = new Intl.Segmenter('fi', {granularity: 'word'});
+      const singleWord = Array.from(finnishSegmenter.segment('USA:n')).length === 1;
       expect(convertChangesToXML(diffWords(
         'USA:n nykyinen presidentti',
         'USA ja sen presidentti',
         {intlSegmenter: finnishSegmenter}
-      ))).to.equal('<del>USA:n nykyinen</del><ins>USA ja sen</ins> presidentti');
+      ))).to.equal(singleWord
+        ? '<del>USA:n nykyinen</del><ins>USA ja sen</ins> presidentti'
+        : 'USA<del>:n nykyinen</del><ins> ja sen</ins> presidentti');
 
       // Example 3: Some English text, including contractions, long runs of arbitrary space,
       // and punctuation, and using case insensitive mode, just to show all normal behaviour of
@@ -452,16 +455,31 @@ describe('WordDiff', function() {
 
     it('handles tokens containing U+FEFF, which a segmenter keeps inside a word, in Segmenter mode', () => {
       const segmenter = new Intl.Segmenter('en', { granularity: 'word' });
-      expect(diffWords('', 'a b\ufeff \u0300İ', { intlSegmenter: segmenter })).to.deep.equal([
-        { count: 2, added: true, removed: false, value: 'a b\ufeff \u0300İ' }
+      const text = 'a b\ufeff \u0300İ';
+      expect(wordDiff.tokenize(text, { intlSegmenter: segmenter })).to.deep.equal([
+        'a ', ' b\ufeff \u0300', ' \u0300İ'
       ]);
-      expect(diffWords('a b\ufeff \u0300İ', '', { intlSegmenter: segmenter })).to.deep.equal([
-        { count: 2, added: false, removed: true, value: 'a b\ufeff \u0300İ' }
+      expect(diffWords('', text, { intlSegmenter: segmenter })).to.deep.equal([
+        { count: 3, added: true, removed: false, value: text }
       ]);
-      expect(diffWords('x', 'a b\ufeff \u0300İ', { intlSegmenter: segmenter, oneChangePerToken: true })).to.deep.equal([
+      expect(diffWords(text, '', { intlSegmenter: segmenter })).to.deep.equal([
+        { count: 3, added: false, removed: true, value: text }
+      ]);
+      expect(diffWords('x', text, { intlSegmenter: segmenter, oneChangePerToken: true })).to.deep.equal([
         { count: 1, added: false, removed: true, value: 'x' },
-        { count: 1, added: true, removed: false, value: 'a b\ufeff \u0300' },
+        { count: 1, added: true, removed: false, value: 'a ' },
+        { count: 1, added: true, removed: false, value: 'b\ufeff \u0300' },
         { count: 1, added: true, removed: false, value: 'İ' }
+      ]);
+    });
+
+    it('keeps a narrow no-break space inside a number in Segmenter mode', () => {
+      const intlSegmenter = new Intl.Segmenter('fr', { granularity: 'word' });
+      expect(diffWords('prix 1\u202f234 euros', 'prix 5\u202f678 euros', { intlSegmenter })).to.deep.equal([
+        { count: 1, added: false, removed: false, value: 'prix ' },
+        { count: 1, added: false, removed: true, value: '1\u202f234' },
+        { count: 1, added: true, removed: false, value: '5\u202f678' },
+        { count: 1, added: false, removed: false, value: ' euros' }
       ]);
     });
 

@@ -1,6 +1,6 @@
 import Diff from './base.js';
 import type { ChangeObject, CallbackOptionAbortable, CallbackOptionNonabortable, DiffCallbackNonabortable, DiffWordsOptionsAbortable, DiffWordsOptionsNonabortable} from '../types.js';
-import { longestCommonPrefix, longestCommonSuffix, replacePrefix, replaceSuffix, removePrefix, removeSuffix, maximumOverlap, leadingWs, trailingWs, leadingAndTrailingWs, segment } from '../util/string.js';
+import { longestCommonPrefix, longestCommonSuffix, replacePrefix, replaceSuffix, removePrefix, removeSuffix, maximumOverlap, leadingWs, trailingWs, leadingAndTrailingWs, segment, isWhitespaceSegment } from '../util/string.js';
 
 // Based on https://en.wikipedia.org/wiki/Latin_script_in_Unicode
 //
@@ -66,11 +66,8 @@ class WordDiff extends Diff<string, string> {
       if (segmenter.resolvedOptions().granularity != 'word') {
         throw new Error('The segmenter passed must have a granularity of "word"');
       }
-      // We want `parts` to be an array whose elements alternate between being
-      // pure whitespace and being pure non-whitespace. This is ALMOST what the
-      // segments returned by a word-based Intl.Segmenter already look like,
-      // but not quite - see explanation in the docs of our custom segment()
-      // function.
+      // Merge consecutive whitespace segments before attaching them to
+      // the tokens on either side.
       parts = segment(value, segmenter);
     } else {
       parts = value.match(tokenizeIncludingWhitespace) || [];
@@ -78,13 +75,13 @@ class WordDiff extends Diff<string, string> {
     const tokens: string[] = [];
     let prevPart: string | null = null;
     parts.forEach(part => {
-      if ((/\s/).test(part)) {
+      if (isWhitespaceSegment(part)) {
         if (prevPart == null) {
           tokens.push(part);
         } else {
           tokens.push(tokens.pop() + part);
         }
-      } else if (prevPart != null && (/\s/).test(prevPart)) {
+      } else if (prevPart != null && isWhitespaceSegment(prevPart)) {
         if (tokens[tokens.length - 1] == prevPart) {
           tokens.push(tokens.pop() + part);
         } else {
