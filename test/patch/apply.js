@@ -683,10 +683,39 @@ describe('patch/apply', function() {
       expect(applyPatch(source, patch, {
         fuzzFactor: 2,
         compareLine(lineNumber, line, operation, patchContent) {
-          // TODO: Re-evaluate the `?` below in the course of https://github.com/kpdecker/jsdiff/issues/745
-          return line?.toLowerCase() === patchContent.toLowerCase();
+          return line.toLowerCase() === patchContent.toLowerCase();
         }
       })).to.equal('start\none\ntwo\nkeep\nreplacement\nend\n');
+    });
+
+    it('should not compare a missing deletion line to undefined', function() {
+      const patch = createPatch('test.txt', 'a', '');
+
+      expect(applyPatch('x', patch, {
+        fuzzFactor: 1,
+        compareLine(lineNumber, line, operation, patchContent) {
+          expect(line).to.be.a('string');
+          return line === patchContent;
+        }
+      })).to.equal(false);
+    });
+
+    it('should compare blank lines but never compare to undefined during fuzzy matching', function() {
+      const patch = createPatch('test.txt', 'a\nb\n\nc\nd\n', 'a\nB\n\nc\nd\n');
+      const blankLineComparisons = [];
+
+      expect(applyPatch('a\nb\n\nc', patch, {
+        fuzzFactor: 1,
+        compareLine(lineNumber, line, operation, patchContent) {
+          expect(line).to.be.a('string');
+          if (line === '') {
+            blankLineComparisons.push([lineNumber, operation, patchContent]);
+          }
+          return line === patchContent;
+        }
+      })).to.equal('a\nB\n\nc');
+
+      expect(blankLineComparisons).to.deep.include([3, ' ', '']);
     });
 
     it('should not repeatedly search the same failing fuzzy matches', function() {
@@ -1347,6 +1376,19 @@ describe('patch/apply', function() {
         'The wind came along and blew them in again\n' +
         'Poor old Michael Finnegan, begin again\n'
       );
+    });
+
+    it('skips nonexistent search positions when the old file was much longer', function() {
+      const prefix = 'prefix\n'.repeat(1000);
+      const patch = createPatch('f', prefix + 'old\n', prefix + 'new\n', undefined, undefined, {context: 0});
+      let comparisons = 0;
+      expect(applyPatch('prefix\n'.repeat(10) + 'old\n', patch, {
+        compareLine(lineNumber, line, operation, content) {
+          comparisons++;
+          return line === content;
+        }
+      })).to.equal('prefix\n'.repeat(10) + 'new\n');
+      expect(comparisons).to.equal(1);
     });
 
     it('should succeed when hunk needs a negative offset', function() {
