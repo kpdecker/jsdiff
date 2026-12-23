@@ -4,8 +4,36 @@
     (global = typeof globalThis !== 'undefined' ? globalThis : global || self, factory(global.Diff = {}));
 })(this, (function (exports) { 'use strict';
 
+    let enqueueTaskCalls = 0;
+    let lastSetTimeoutTime = 0;
+    // Adds `callback` to the event queue as a macrotask, much like setTimeout(callback, 0) would.
+    // Unlike setTimeout(callback, 0), this MessageChannel-based approach isn't delayed by timer
+    // clamping (at least 4ms per nested timer in browsers, 1ms per timer in Node). We want to avoid
+    // timer clamping because it would make jsdiff's async mode much much slower than sync mode for
+    // no good reason.
+    function enqueueTask(callback) {
+        // The occasional setTimeout calls are a compromise to mitigate
+        // https://bugs.webkit.org/show_bug.cgi?id=327531.
+        // Without this workaround, async mode would be effectively sync inside a web worker in Safari.
+        // Instead, we very occasionally yield just so that really long-running async diffs will
+        // occasionally yield in Safari. We do it on every 10th call, but at most once per 50ms, so the
+        // clamping adds at most a few percent to the time a diff takes in all environments.
+        if (++enqueueTaskCalls % 10 == 0 && Date.now() - lastSetTimeoutTime >= 50) {
+            lastSetTimeoutTime = Date.now();
+            setTimeout(callback, 0);
+            return;
+        }
+        const { port1, port2 } = new MessageChannel();
+        port1.onmessage = () => {
+            // An open port would keep a Node process alive
+            port1.close();
+            callback();
+        };
+        port2.postMessage(undefined);
+    }
+
     class Diff {
-        diff(oldStr, newStr,
+        diff(oldStr, newStr, 
         // Type below is not accurate/complete - see above for full possibilities - but it compiles
         options = {}) {
             let callback;
@@ -25,31 +53,95 @@
         }
         diffWithOptionsObj(oldTokens, newTokens, options, callback) {
             var _a;
-            const done = (value) => {
+            const done = (lastComponent) => {
+                // The main Myers algorithm loop (henceforth "the main loop", implemented below via repeated
+                // calls to execEditLength) produced components for the skeleton of the rump only (the rump
+                // being each input minus its cut common prefix, and the skeleton the rump minus its dropped
+                // tokens), as a back-to-front linked list. Walk it into an array in output order (detaching
+                // the links as we go, so the components end up as plain objects), then reinstate the dropped
+                // tokens and the cut prefix with expandDiscarded, before buildValues (which slices the
+                // *original* token arrays by component count).
+                let components = [];
+                for (let component = lastComponent; component;) {
+                    const previous = component.previousComponent;
+                    delete component.previousComponent;
+                    components.push(component);
+                    component = previous;
+                }
+                components.reverse();
+                if (plan) {
+                    components = this.expandDiscarded(components, plan, options);
+                }
+                let value = this.buildValues(components, newTokens, oldTokens);
                 value = this.postProcess(value, options);
                 if (callback) {
-                    setTimeout(function () { callback(value); }, 0);
+                    enqueueTask(function () { callback(value); });
                     return undefined;
                 }
                 else {
                     return value;
                 }
             };
-            const newLen = newTokens.length, oldLen = oldTokens.length;
             let editLength = 1;
-            let maxEditLength = newLen + oldLen;
+            let maxEditLength = oldTokens.length + newTokens.length;
             if (options.maxEditLength != null) {
                 maxEditLength = Math.min(maxEditLength, options.maxEditLength);
             }
             const maxExecutionTime = (_a = options.timeout) !== null && _a !== void 0 ? _a : Infinity;
             const abortAfterTimestamp = Date.now() + maxExecutionTime;
-            const bestPath = [{ oldPos: -1, lastComponent: undefined }];
-            // Seed editLength = 0, i.e. the content starts with the same values
-            let newPos = this.extractCommon(bestPath[0], newTokens, oldTokens, 0, options);
-            if (bestPath[0].oldPos + 1 >= oldLen && newPos + 1 >= newLen) {
-                // Identity per the equality and tokenizer
-                return done(this.buildValues(bestPath[0].lastComponent, newTokens, oldTokens));
+            // Tokens are compared in normalized form, but the returned change objects are built from the
+            // original tokens.
+            const oldNormalizedAll = oldTokens.map(token => this.normalizeToken(token, options)), newNormalizedAll = newTokens.map(token => this.normalizeToken(token, options));
+            // A token that occurs (post-normalization) on only one side must be an insertion or a
+            // deletion: no common subsequence can contain it, since every token of a common
+            // subsequence occurs on both sides. Dropping such tokens before diffing therefore leaves
+            // every possible match intact while shrinking the N and the D of the O(ND) main loop; the
+            // dropped tokens are reinstated afterwards. The maximal common prefix is cut first so that
+            // the occurrence scan only has to look at the part that changed - the unoptimised algorithm
+            // consumes a common prefix in linear time anyway, so cutting it is not itself a speedup.
+            // The common suffix is deliberately left in place - see the comment at the cut in
+            // buildDiscardPlan.
+            const plan = this.buildDiscardPlan(oldTokens, newTokens, oldNormalizedAll, newNormalizedAll, options);
+            // So long as we were able to generate a `plan`, the main loop then runs on the skeleton.
+            // All lengths from here on are skeleton lengths.
+            const oldNormalized = plan
+                ? (plan.discard.oldSkNorm)
+                : oldNormalizedAll;
+            const newNormalized = plan
+                ? (plan.discard.newSkNorm)
+                : newNormalizedAll;
+            const newLen = newNormalized.length, oldLen = oldNormalized.length;
+            if (plan) {
+                // The dropped tokens (representing guaranteed insertions or deletions) cost one edit each:
+                maxEditLength -= plan.discard.discardedOld + plan.discard.discardedNew;
             }
+            // If the discard step has ALREADY used our full quota of edits - or if the maxEditLength
+            // provided by the caller was negative, for some reason - then abort immediately:
+            if (maxEditLength < 0) {
+                if (callback) {
+                    enqueueTask(function () { callback(undefined); });
+                }
+                return undefined;
+            }
+            // Seed editLength = 0, i.e. the content starts with the same values
+            const initialPath = { oldPos: -1, lastComponent: undefined };
+            let newPos = this.extractCommon(initialPath, newNormalized, oldNormalized, 0, options);
+            if (initialPath.oldPos + 1 >= oldLen && newPos + 1 >= newLen) {
+                // The main loop's inputs are unchanged; the full inputs differ only by dropped tokens.
+                return done(initialPath.lastComponent);
+            }
+            // bestPath[offset + k] holds the furthest-reaching path on diagonal k = oldPos - newPos.
+            // Positions range over -1 <= oldPos < oldLen and -1 <= newPos < newLen, so the edit graph has
+            // the oldLen + newLen + 1 diagonals -newLen..oldLen, and the loop below never leaves them: a
+            // path that reaches an edge of the graph stops the exploration beyond it (see
+            // minDiagonalToConsider and maxDiagonalToConsider). The loop also reads k - 1 and k + 1, hence
+            // one spare slot on each side. Diagonals go negative, and JavaScript engines store negative
+            // array indices as ordinary named properties rather than as array elements, which would make
+            // every lookup in the loop a slow dictionary access; the offset keeps every index within
+            // [0, oldLen + newLen + 2].
+            const offset = newLen + 1;
+            const bestPath = new Array(oldLen + newLen + 3);
+            bestPath[offset] = initialPath;
             // Once we hit the right edge of the edit graph on some diagonal k, we can
             // definitely reach the end of the edit graph in no more than k edits, so
             // there's no point in considering any moves to diagonal k+1 any more (from
@@ -68,27 +160,33 @@
             // original text of length n, the true Myers algorithm will take O(n+d^2)
             // time while this optimization needs only O(n+d) time.
             let minDiagonalToConsider = -Infinity, maxDiagonalToConsider = Infinity;
+            // The seed path may already sit on an edge of the graph (one text empty, or a prefix of the
+            // other). Apply the same rule as the loop below; otherwise the first iteration would read one
+            // slot before the start of bestPath when the new text is empty.
+            if (initialPath.oldPos + 1 >= oldLen) {
+                maxDiagonalToConsider = -1;
+            }
+            if (newPos + 1 >= newLen) {
+                minDiagonalToConsider = 1;
+            }
             // Main worker method. checks all permutations of a given edit length for acceptance.
             const execEditLength = () => {
-                for (let diagonalPath = Math.max(minDiagonalToConsider, -editLength); diagonalPath <= Math.min(maxDiagonalToConsider, editLength); diagonalPath += 2) {
+                // k here represents the number of a diagonal in the edit graph
+                // (The variable name k is chosen to match the Myers diff paper)
+                for (let k = Math.max(minDiagonalToConsider, -editLength); k <= Math.min(maxDiagonalToConsider, editLength); k += 2) {
                     let basePath;
-                    const removePath = bestPath[diagonalPath - 1], addPath = bestPath[diagonalPath + 1];
+                    const removePath = bestPath[offset + k - 1], addPath = bestPath[offset + k + 1];
                     if (removePath) {
                         // No one else is going to attempt to use this value, clear it
                         // @ts-expect-error - perf optimisation. This type-violating value will never be read.
-                        bestPath[diagonalPath - 1] = undefined;
+                        bestPath[offset + k - 1] = undefined;
                     }
-                    let canAdd = false;
-                    if (addPath) {
-                        // what newPos will be after we do an insertion:
-                        const addPathNewPos = addPath.oldPos - diagonalPath;
-                        canAdd = addPath && 0 <= addPathNewPos && addPathNewPos < newLen;
-                    }
+                    const canAdd = addPath && addPath.oldPos - k < newLen;
                     const canRemove = removePath && removePath.oldPos + 1 < oldLen;
                     if (!canAdd && !canRemove) {
                         // If this path is a terminal then prune
                         // @ts-expect-error - perf optimisation. This type-violating value will never be read.
-                        bestPath[diagonalPath] = undefined;
+                        bestPath[offset + k] = undefined;
                         continue;
                     }
                     // Select the diagonal that we want to branch from. We select the prior
@@ -100,18 +198,18 @@
                     else {
                         basePath = this.addToPath(removePath, false, true, 1, options);
                     }
-                    newPos = this.extractCommon(basePath, newTokens, oldTokens, diagonalPath, options);
+                    newPos = this.extractCommon(basePath, newNormalized, oldNormalized, k, options);
                     if (basePath.oldPos + 1 >= oldLen && newPos + 1 >= newLen) {
                         // If we have hit the end of both strings, then we are done
-                        return done(this.buildValues(basePath.lastComponent, newTokens, oldTokens)) || true;
+                        return done(basePath.lastComponent) || true;
                     }
                     else {
-                        bestPath[diagonalPath] = basePath;
+                        bestPath[offset + k] = basePath;
                         if (basePath.oldPos + 1 >= oldLen) {
-                            maxDiagonalToConsider = Math.min(maxDiagonalToConsider, diagonalPath - 1);
+                            maxDiagonalToConsider = Math.min(maxDiagonalToConsider, k - 1);
                         }
                         if (newPos + 1 >= newLen) {
-                            minDiagonalToConsider = Math.max(minDiagonalToConsider, diagonalPath + 1);
+                            minDiagonalToConsider = Math.max(minDiagonalToConsider, k + 1);
                         }
                     }
                 }
@@ -123,14 +221,14 @@
             // in which case it will return undefined.
             if (callback) {
                 (function exec() {
-                    setTimeout(function () {
+                    enqueueTask(function () {
                         if (editLength > maxEditLength || Date.now() > abortAfterTimestamp) {
                             return callback(undefined);
                         }
                         if (!execEditLength()) {
                             exec();
                         }
-                    }, 0);
+                    });
                 }());
             }
             else {
@@ -157,9 +255,9 @@
                 };
             }
         }
-        extractCommon(basePath, newTokens, oldTokens, diagonalPath, options) {
+        extractCommon(basePath, newTokens, oldTokens, k, options) {
             const newLen = newTokens.length, oldLen = oldTokens.length;
-            let oldPos = basePath.oldPos, newPos = oldPos - diagonalPath, commonCount = 0;
+            let oldPos = basePath.oldPos, newPos = oldPos - k, commonCount = 0;
             while (newPos + 1 < newLen && oldPos + 1 < oldLen && this.equals(oldTokens[oldPos + 1], newTokens[newPos + 1], options)) {
                 newPos++;
                 oldPos++;
@@ -174,14 +272,160 @@
             basePath.oldPos = oldPos;
             return newPos;
         }
+        // Receives tokens that have already been through normalizeToken().
         equals(left, right, options) {
             if (options.comparator) {
                 return options.comparator(left, right);
             }
             else {
-                return left === right
-                    || (!!options.ignoreCase && left.toLowerCase() === right.toLowerCase());
+                return left === right;
             }
+        }
+        // Maps a token to the form it should be compared in (e.g. lowercased). Called once per token up
+        // front, rather than on every call to equals(), which the diff loop makes many times per token.
+        // Subclasses that override this should build on super.normalizeToken() so that ignoreCase keeps
+        // working.
+        normalizeToken(token, options) {
+            // Only strings have a case. Tokens can be any value in diffArrays, which has no ignoreCase
+            // option but may still be passed one, so leave other tokens alone rather than throwing.
+            if (options.ignoreCase && typeof token === 'string') {
+                return token.toLowerCase();
+            }
+            return token;
+        }
+        /**
+         * Builds a DiscardPlan by first cutting the maximal common prefix, then collecting the distinct
+         * (normalized) token values on both sides of the rump and dropping every token whose value
+         * does not occur on the other side, unless a custom comparator was passed or equals was
+         * overridden. NaN is a special case that is dropped.
+         *
+         * (Note that our default equals() method just uses `===`, which is ALMOST an equivalence
+         * relation except when one operand is NaN, in which case it always returns false, and is also
+         * identical to the notion of equality used by `Set`s for all values except NaN. Thus under our
+         * default notion of token equality, NaN tokens are never equal to anything, including other NaN
+         * tokens, so ALWAYS represent insertions or deletions. Really this is a fairly silly special
+         * case that is unlikely to come up, but we handle it just in case somebody calls diffArrays with
+         * an array with NaN in it.)
+         *
+         * Returns undefined - and leaves the caller running the plain, unoptimised algorithm - if a
+         * custom `comparator` was passed or `equals` is overridden by a subclass, since then we can't
+         * collect each side's items in a Set to determine which items are unique to one side (as the
+         * set's notion of equality may differ from the comparator's).
+         */
+        buildDiscardPlan(oldTokens, newTokens, oldNormalized, newNormalized, options) {
+            if (options.comparator) {
+                return undefined;
+            }
+            if (this.equals !== Diff.prototype.equals) {
+                return undefined;
+            }
+            // Cut the maximal common prefix, so that the occurrence scan below only looks at the part
+            // that changed after it. The comparison here is the same one the main loop's seed path uses
+            // to consume the prefix, so this cuts exactly the unoptimised algorithm's first equal run.
+            // Note that the common *suffix* cannot be cut the same way: the unoptimised algorithm's final
+            // equal run is whatever its chosen alignment matches last, which is not necessarily the
+            // maximal common suffix (e.g. diffChars('aa', 'ba') produces [insert 'b'][equal 'a']
+            // [delete 'a'], matching the old leading 'a' against the new trailing 'a' and deleting the
+            // old trailing 'a' - cutting the suffix would force [delete 'a'][insert 'b'][equal 'a']
+            // instead), so forcing the suffix to the ends would change which minimal edit script gets
+            // picked.
+            const minLen = Math.min(oldNormalized.length, newNormalized.length);
+            let prefixLen = 0;
+            while (prefixLen < minLen && oldNormalized[prefixLen] === newNormalized[prefixLen]) {
+                prefixLen++;
+            }
+            // The values occurring anywhere in each side's rump; a rump token whose value is absent from
+            // the other side's set is dropped.
+            const oldValues = new Set();
+            for (let i = prefixLen; i < oldNormalized.length; i++) {
+                oldValues.add(oldNormalized[i]);
+            }
+            const newValues = new Set();
+            for (let i = prefixLen; i < newNormalized.length; i++) {
+                newValues.add(newNormalized[i]);
+            }
+            // Set equality agrees with === except for NaN, which never matches and must be dropped even
+            // if it occurs on both sides. Remember where each retained token sat in its input.
+            function buildSkeleton(norm, otherValues) {
+                const skNorm = [];
+                const skToOrig = [];
+                for (let i = prefixLen; i < norm.length; i++) {
+                    if (!Number.isNaN(norm[i]) && otherValues.has(norm[i])) {
+                        skNorm.push(norm[i]);
+                        skToOrig.push(i);
+                    }
+                }
+                return { skNorm, skToOrig };
+            }
+            const oldS = buildSkeleton(oldNormalized, newValues);
+            const newS = buildSkeleton(newNormalized, oldValues);
+            return {
+                prefixLen,
+                discard: {
+                    oldSkNorm: oldS.skNorm,
+                    newSkNorm: newS.skNorm,
+                    oldSkToOrig: oldS.skToOrig,
+                    newSkToOrig: newS.skToOrig,
+                    discardedOld: oldNormalized.length - prefixLen - oldS.skNorm.length,
+                    discardedNew: newNormalized.length - prefixLen - newS.skNorm.length
+                }
+            };
+        }
+        /**
+         * Reinstates both the common prefix and unique-to-one-side tokens dropped by buildDiscardPlan
+         * into the main loop's output. Both `components` and the return value are in output order.
+         */
+        expandDiscarded(components, plan, options) {
+            const { prefixLen, discard } = plan;
+            const endOld = prefixLen + discard.discardedOld + discard.oldSkNorm.length;
+            const endNew = prefixLen + discard.discardedNew + discard.newSkNorm.length;
+            const out = [];
+            function emit(count, added, removed) {
+                if (options.oneChangePerToken) {
+                    for (let i = 0; i < count; i++) {
+                        out.push({ added, removed, count: 1 });
+                    }
+                }
+                else if (count) {
+                    out.push({ added, removed, count });
+                }
+            }
+            emit(prefixLen, false, false);
+            // Next skeleton index unconsumed on each side.
+            let skOld = 0, skNew = 0;
+            // Each "gap" between matches (i.e. conserved/equal/unchanged tokens) begins just after the
+            // previous match on each side.
+            let oldGapStart = prefixLen, newGapStart = prefixLen;
+            for (const component of components) {
+                if (component.added) {
+                    skNew += component.count;
+                }
+                else if (component.removed) {
+                    skOld += component.count;
+                }
+                else {
+                    let equalCount = 0;
+                    for (let i = 0; i < component.count; i++) {
+                        const oldGapEnd = discard.oldSkToOrig[skOld++];
+                        const newGapEnd = discard.newSkToOrig[skNew++];
+                        if (oldGapEnd !== oldGapStart || newGapEnd !== newGapStart) {
+                            // Everything since the previous match is an edit, whether it came from the skeleton
+                            // or was discarded. Emit removals first, as in the unoptimised diff.
+                            emit(equalCount, false, false);
+                            equalCount = 0;
+                            emit(oldGapEnd - oldGapStart, false, true);
+                            emit(newGapEnd - newGapStart, true, false);
+                        }
+                        equalCount++;
+                        oldGapStart = oldGapEnd + 1;
+                        newGapStart = newGapEnd + 1;
+                    }
+                    emit(equalCount, false, false);
+                }
+            }
+            emit(endOld - oldGapStart, false, true);
+            emit(endNew - newGapStart, true, false);
+            return out;
         }
         removeEmpty(array) {
             const ret = [];
@@ -207,7 +451,7 @@
             // assume tokens and values are strings, but not completely - is weird and janky.
             return chars.join('');
         }
-        postProcess(changeObjects,
+        postProcess(changeObjects, 
         // eslint-disable-next-line @typescript-eslint/no-unused-vars
         options) {
             return changeObjects;
@@ -215,18 +459,9 @@
         get useLongestToken() {
             return false;
         }
-        buildValues(lastComponent, newTokens, oldTokens) {
-            // First we convert our linked list of components in reverse order to an
-            // array in the right order:
-            const components = [];
-            let nextComponent;
-            while (lastComponent) {
-                components.push(lastComponent);
-                nextComponent = lastComponent.previousComponent;
-                delete lastComponent.previousComponent;
-                lastComponent = nextComponent;
-            }
-            components.reverse();
+        buildValues(components, newTokens, oldTokens) {
+            // The components arrive in output order, covering the full inputs (the dropped tokens and the
+            // cut prefix have already been reinstated), so walking them in order walks both token arrays.
             const componentLen = components.length;
             let componentPos = 0, newPos = 0, oldPos = 0;
             for (; componentPos < componentLen; componentPos++) {
@@ -489,20 +724,19 @@
     //   See https://github.com/kpdecker/jsdiff/issues/160#issuecomment-1866099640
     //   for an example.
     //
-    // Keeping the surrounding whitespace of course has implications for .equals
-    // and .join, not just .tokenize.
+    // Keeping the surrounding whitespace of course has implications for
+    // .normalizeToken and .join, not just .tokenize.
     // This regex does NOT fully implement the tokenization rules described above.
     // Instead, it gives runs of whitespace their own "token". The tokenize method
     // then handles stitching whitespace tokens onto adjacent word or punctuation
     // tokens.
     const tokenizeIncludingWhitespace = new RegExp(`[${extendedWordChars}]+|\\s+|[^${extendedWordChars}]`, 'ug');
     class WordDiff extends Diff {
-        equals(left, right, options) {
-            if (options.ignoreCase) {
-                left = left.toLowerCase();
-                right = right.toLowerCase();
-            }
-            return left.trim() === right.trim();
+        normalizeToken(token, options) {
+            return super.normalizeToken(token, options)
+                // Unlike the other normalizers, this trim doesn't depend on any option: diffWords always
+                // ignores the whitespace around words, which every token carries (see above).
+                .trim();
         }
         tokenize(value, options = {}) {
             let parts;
@@ -563,34 +797,57 @@
             }).join('');
         }
         postProcess(changes, options) {
-            if (!changes || options.oneChangePerToken) {
+            if (!changes.length) {
                 return changes;
             }
-            let lastKeep = null;
-            // Change objects representing any insertion or deletion since the last
-            // "keep" change object. There can be at most one of each.
-            let insertion = null;
-            let deletion = null;
-            changes.forEach(change => {
-                if (change.added) {
-                    insertion = change;
-                }
-                else if (change.removed) {
-                    deletion = change;
+            if (!options.oneChangePerToken) {
+                dedupeWhitespaceInDiff(changes, options.intlSegmenter);
+                return changes;
+            }
+            // Now the messier path, where oneChangePerToken is true (and the `changes`
+            // array already has one change object per token).
+            // dedupeWhitespaceInDiff depends on runs of kept/inserted/deleted
+            // changes being grouped into a single change object - i.e. the very
+            // behaviour that oneChangePerToken turns off. So, although it's a bit
+            // clumsy, we manually group them here, then run the whitespace deduping,
+            // then split them into single-token change objects again.
+            const groupedChanges = [];
+            let currentGroup = [changes.shift()];
+            for (const change of changes) {
+                if (change.added == currentGroup[0].added && change.removed == currentGroup[0].removed) {
+                    currentGroup.push(change);
                 }
                 else {
-                    if (insertion || deletion) { // May be false at start of text
-                        dedupeWhitespaceInChangeObjects(lastKeep, deletion, insertion, change, options.intlSegmenter);
-                    }
-                    lastKeep = change;
-                    insertion = null;
-                    deletion = null;
+                    groupedChanges.push({
+                        added: currentGroup[0].added,
+                        removed: currentGroup[0].removed,
+                        value: this.join(currentGroup.map(change => change.value)),
+                        count: currentGroup.length
+                    });
+                    currentGroup = [change];
                 }
-            });
-            if (insertion || deletion) {
-                dedupeWhitespaceInChangeObjects(lastKeep, deletion, insertion, null, options.intlSegmenter);
             }
-            return changes;
+            groupedChanges.push({
+                added: currentGroup[0].added,
+                removed: currentGroup[0].removed,
+                value: this.join(currentGroup.map(change => change.value)),
+                count: currentGroup.length
+            });
+            // Run the same whitespace deduping that would've happened in the non-oneChangePerToken case
+            dedupeWhitespaceInDiff(groupedChanges, options.intlSegmenter);
+            // And now split everything up into single-token change objects again!
+            const result = [];
+            for (const change of groupedChanges) {
+                for (const [i, token] of this.tokenize(change.value, options).entries()) {
+                    result.push({
+                        added: change.added,
+                        removed: change.removed,
+                        value: i == 0 ? token : token.substring(leadingWs(token, options.intlSegmenter).length),
+                        count: 1
+                    });
+                }
+            }
+            return result;
         }
     }
     const wordDiff = new WordDiff();
@@ -603,6 +860,32 @@
             return diffWordsWithSpace(oldStr, newStr, options);
         }
         return wordDiff.diff(oldStr, newStr, options);
+    }
+    function dedupeWhitespaceInDiff(changes, segmenter) {
+        let lastKeep = null;
+        // Change objects representing any insertion or deletion since the last
+        // "keep" change object. There can be at most one of each.
+        let insertion = null;
+        let deletion = null;
+        changes.forEach(change => {
+            if (change.added) {
+                insertion = change;
+            }
+            else if (change.removed) {
+                deletion = change;
+            }
+            else {
+                if (insertion || deletion) { // May be false at start of text
+                    dedupeWhitespaceInChangeObjects(lastKeep, deletion, insertion, change, segmenter);
+                }
+                lastKeep = change;
+                insertion = null;
+                deletion = null;
+            }
+        });
+        if (insertion || deletion) {
+            dedupeWhitespaceInChangeObjects(lastKeep, deletion, insertion, null, segmenter);
+        }
     }
     function dedupeWhitespaceInChangeObjects(startKeep, deletion, insertion, endKeep, segmenter) {
         // Before returning, we tidy up the leading and trailing whitespace of the
@@ -750,7 +1033,9 @@
             super(...arguments);
             this.tokenize = tokenize;
         }
-        equals(left, right, options) {
+        normalizeToken(token, options) {
+            // Casing is normalized in super
+            token = super.normalizeToken(token, options);
             // If we're ignoring whitespace, we need to normalise lines by stripping
             // whitespace before checking equality. (This has an annoying interaction
             // with newlineIsToken that requires special handling: if newlines get their
@@ -759,22 +1044,16 @@
             // as equal to a separator between lines, which would be weird and
             // inconsistent with the documented behavior of the options.)
             if (options.ignoreWhitespace) {
-                if (!options.newlineIsToken || !left.includes('\n')) {
-                    left = left.trim();
-                }
-                if (!options.newlineIsToken || !right.includes('\n')) {
-                    right = right.trim();
+                if (!options.newlineIsToken || !token.includes('\n')) {
+                    token = token.trim();
                 }
             }
             else if (options.ignoreNewlineAtEof && !options.newlineIsToken) {
-                if (left.endsWith('\n')) {
-                    left = left.slice(0, -1);
-                }
-                if (right.endsWith('\n')) {
-                    right = right.slice(0, -1);
+                if (token.endsWith('\n')) {
+                    token = token.slice(0, -1);
                 }
             }
-            return super.equals(left, right, options);
+            return token;
         }
     }
     const lineDiff = new LineDiff();
@@ -791,58 +1070,37 @@
             // remove one \r before \n to match GNU diff's --strip-trailing-cr behavior
             value = value.replace(/\r\n/g, '\n');
         }
-        const retLines = [], linesAndNewlines = value.split(/(\n|\r\n)/);
-        // Ignore the final empty token that occurs if the string ends with a new line
-        if (!linesAndNewlines[linesAndNewlines.length - 1]) {
-            linesAndNewlines.pop();
-        }
-        // Merge the content and line separators into single tokens
-        for (let i = 0; i < linesAndNewlines.length; i++) {
-            const line = linesAndNewlines[i];
-            if (i % 2 && !options.newlineIsToken) {
-                retLines[retLines.length - 1] += line;
+        if (options.newlineIsToken) {
+            const tokens = value.split(/(\n|\r\n)/);
+            // Ignore the final empty token that occurs if the string ends with a new line
+            if (!tokens[tokens.length - 1]) {
+                tokens.pop();
             }
-            else {
-                retLines.push(line);
-            }
+            return tokens;
         }
-        return retLines;
+        return value.match(/.*?\n|.+$/gs) || [];
     }
 
-    function isSentenceEndPunct(char) {
-        return char == '.' || char == '!' || char == '?';
-    }
     class SentenceDiff extends Diff {
         tokenize(value) {
-            var _a;
             // If in future we drop support for environments that don't support lookbehinds, we can replace
             // this entire function with:
             //     return value.split(/(?<=[.!?])(\s+|$)/);
-            // but until then, for similar reasons to the trailingWs function in string.ts, we are forced
-            // to do this verbosely "by hand" instead of using a regex.
-            const result = [];
-            let tokenStartI = 0;
-            for (let i = 0; i < value.length; i++) {
-                if (i == value.length - 1) {
-                    result.push(value.slice(tokenStartI));
-                    break;
-                }
-                if (isSentenceEndPunct(value[i]) && value[i + 1].match(/\s/)) {
-                    // We've hit a sentence break - i.e. a punctuation mark followed by whitespace.
-                    // We now want to push TWO tokens to the result:
-                    // 1. the sentence
-                    result.push(value.slice(tokenStartI, i + 1));
-                    // 2. the whitespace
-                    i = tokenStartI = i + 1;
-                    while ((_a = value[i + 1]) === null || _a === void 0 ? void 0 : _a.match(/\s/)) {
-                        i++;
-                    }
-                    result.push(value.slice(tokenStartI, i + 1));
-                    // Then the next token (a sentence) starts on the character after the whitespace.
-                    // (It's okay if this is off the end of the string - then the outer loop will terminate
-                    // here anyway.)
-                    tokenStartI = i + 1;
-                }
+            // Until then, we find each sentence break - a punctuation mark followed by whitespace - with a
+            // regex without lookbehind, and push TWO tokens for it: the sentence and the whitespace.
+            const result = [], sentenceBreak = /[.!?](\s+)/g;
+            let tokenStartI = 0, match;
+            while ((match = sentenceBreak.exec(value))) {
+                // The sentence:
+                result.push(value.slice(tokenStartI, match.index + 1));
+                // The subsequent whitespace:
+                result.push(match[1]);
+                tokenStartI = sentenceBreak.lastIndex;
+            }
+            if (tokenStartI < value.length) {
+                // Whatever trailing stuff exists after the final sentence-plus-whitespace combo -
+                // possibly a sentence without a terminating punctuation mark.
+                result.push(value.slice(tokenStartI));
             }
             return result;
         }
@@ -876,21 +1134,90 @@
             const { undefinedReplacement, stringifyReplacer = (k, v) => typeof v === 'undefined' ? undefinedReplacement : v } = options;
             return typeof value === 'string' ? value : JSON.stringify(canonicalize(value, null, null, stringifyReplacer), null, '  ');
         }
-        equals(left, right, options) {
-            return super.equals(left.replace(/,([\r\n])/g, '$1'), right.replace(/,([\r\n])/g, '$1'), options);
+        normalizeToken(token, options) {
+            return super.normalizeToken(token, options).replace(/,([\r\n])/g, '$1');
         }
     }
     const jsonDiff = new JsonDiff();
     function diffJson(oldStr, newStr, options) {
         return jsonDiff.diff(oldStr, newStr, options);
     }
-    // This function handles the presence of circular references by bailing out when encountering an
-    // object that is already on the "stack" of items being processed. Accepts an optional replacer
-    function canonicalize(obj, stack, replacementStack, replacer, key) {
+    // The purpose of this function is simple: we sort the keys of all objects in the input
+    // alphabetically. This is so that, when we diff their JSON representations, we won't get
+    // different results due to differences in key ordering.
+    // If we knew we would always be dealing with simple types (plain objects, ordinary arrays,
+    // and JSON-supported primitives) and we didn't have to think about toJSON methods or replacer
+    // functions, this would be a very short function.
+    // Unfortunately, doing this simple operation WITHOUT butchering the input in any of the non-simple
+    // cases requires a hideous mess of complexity. Remember:
+    // * We should not mutate the input we get; that would be unexpected
+    // * Replacers and toJSON exist and need to be handled in the same way as JSON.stringify would
+    //   handle them (so that AFTER they're called, we can sort keys on their return values)
+    // * We should avoid hanging forever if given a circular structure
+    // * Some things appear like objects when checked with `typeof`, but SHOULDN'T be treated as normal
+    //   objects (and replaced with plain objects with the same keys, but sorted) because they have a
+    //   special meaning to JSON.stringify, and should instead be left alone. (These include rawJSON
+    //   objects and boxed primitives.)
+    // See the test cases for something of a listing of behaviours we're trying to ensure with all the
+    // horrendous complexity here.
+    // We can't even avoid all of this mess by first running the input through
+    //     JSON.parse(JSON.stringify(obj, replacer))
+    // which naively seems like a simple hack to get us to nothing but simple JSON-native types to work
+    // with, because doing this will irrevocably lose precision of large numbers represented as
+    // JSON.rawJSON objects. So instead, we have to settle for this horror.
+    //
+    // Even with all this complexity, we probably don't achieve total consistency with JSON.stringify
+    // in really perverse artificial scenarios (e.g. cases where globals we use have been modified,
+    // or where global prototypes have had perverse toJSON methods added, or where reading properties
+    // has side effects) but we're probably close enough to handle all the cases that someone who isn't
+    // deliberately looking for inconsistencies will ever actually throw at us.
+    function canonicalize(obj, stack, replacementStack, replacer, key, 
+    // Note that the default argument here is what the JSON.stringify spec (curiously) requires any
+    // replacer function to see as `this` when it passed the root object.
+    holder = { '': obj }) {
         stack = stack || [];
         replacementStack = replacementStack || [];
+        // SerializeJSONProperty calls toJSON for objects (including functions) and primitive BigInts,
+        // but not for other primitives: https://tc39.es/ecma262/#sec-serializejsonproperty
+        if (typeof obj === 'object' && obj !== null || typeof obj === 'function' || typeof obj === 'bigint') {
+            const toJSON = obj.toJSON;
+            if (typeof toJSON === 'function') {
+                obj = Reflect.apply(toJSON, obj, [key === undefined ? '' : key]);
+            }
+        }
         if (replacer) {
-            obj = replacer(key === undefined ? '' : key, obj);
+            // JSON.stringify binds the replacer to the original containing object, not its copy.
+            obj = Reflect.apply(replacer, holder, [key === undefined ? '' : key, obj]);
+        }
+        // If we've got a JSON.rawJSON object (and are in an environment where that's a concept the
+        // JSON interface supports at all) then leave it alone. (Otherwise we'd treat it like a normal
+        // object we need to normalise, and in doing so, make a "copy" with the wrong prototype that
+        // would no longer function as a rawJSON object.)
+        if ('isRawJSON' in JSON) {
+            const isRawJSON = JSON.isRawJSON;
+            if (isRawJSON(obj)) {
+                return obj;
+            }
+        }
+        // JSON.stringify special-cases boxed primitive wrapper objects (e.g. new String('x'))
+        // *after* applying the replacer, by unboxing them back to primitives before deciding
+        // whether to treat the value as an object/array. We need to mirror that here; otherwise
+        // we'd recurse into wrapper objects and canonicalize them as plain objects with numeric
+        // keys, diverging from JSON.stringify.
+        obj = unboxJsonPrimitiveWrapper(obj);
+        // A BigInt remaining after toJSON, the replacer and unboxing must throw. Leaving it for the
+        // final JSON.stringify would incorrectly call BigInt.prototype.toJSON a second time.
+        if (typeof obj === 'bigint') {
+            throw new TypeError('Do not know how to serialize a BigInt');
+        }
+        // key === undefined indicates that this is the root value.
+        // Returning undefined here keeps consistency with JSON.stringify in the extremely obscure case
+        // where a replacer or toJSON replaces the ROOT of the input with a function that itself has a
+        // toJSON method.
+        // Unrepresentable values nested within the input (i.e. as object values or array elements) get
+        // similar handling below.
+        if (key === undefined && isUnrepresentableInJson(obj)) {
+            return undefined;
         }
         let i;
         for (i = 0; i < stack.length; i += 1) {
@@ -901,21 +1228,28 @@
         let canonicalizedObj;
         if ('[object Array]' === Object.prototype.toString.call(obj)) {
             stack.push(obj);
-            canonicalizedObj = new Array(obj.length);
+            // JSON.stringify snapshots the array length before visiting its elements.
+            // (This matters in the perverse case where the length changes during
+            // visits, due to a replacer function that modifies the array.)
+            const length = obj.length;
+            canonicalizedObj = new Array(length);
             replacementStack.push(canonicalizedObj);
-            for (i = 0; i < obj.length; i += 1) {
-                canonicalizedObj[i] = canonicalize(obj[i], stack, replacementStack, replacer, String(i));
+            for (i = 0; i < length; i += 1) {
+                const canonicalizedValue = canonicalize(obj[i], stack, replacementStack, replacer, String(i), obj);
+                // See comment on previous isUnrepresentableInJson calls. Unrepresentable values in arrays
+                // get replaced with null by JSON.stringify, so that's what we do here.
+                canonicalizedObj[i] = isUnrepresentableInJson(canonicalizedValue) ? null : canonicalizedValue;
             }
             stack.pop();
             replacementStack.pop();
             return canonicalizedObj;
         }
-        if (obj && obj.toJSON) {
-            obj = obj.toJSON();
-        }
         if (typeof obj === 'object' && obj !== null) {
             stack.push(obj);
-            canonicalizedObj = {};
+            // Use a null-prototype object so that an own "__proto__" key is stored as
+            // a normal property instead of triggering the Object.prototype setter,
+            // which would silently drop the key from the canonicalized output.
+            canonicalizedObj = Object.create(null);
             replacementStack.push(canonicalizedObj);
             const sortedKeys = [];
             let key;
@@ -928,7 +1262,12 @@
             sortedKeys.sort();
             for (i = 0; i < sortedKeys.length; i += 1) {
                 key = sortedKeys[i];
-                canonicalizedObj[key] = canonicalize(obj[key], stack, replacementStack, replacer, key);
+                const canonicalizedValue = canonicalize(obj[key], stack, replacementStack, replacer, key, obj);
+                // See comments on previous isUnrepresentableInJson calls. Unrepresentable values in objects
+                // get omitted entirely by JSON.stringify, so we do that here too.
+                if (!isUnrepresentableInJson(canonicalizedValue)) {
+                    canonicalizedObj[key] = canonicalizedValue;
+                }
             }
             stack.pop();
             replacementStack.pop();
@@ -937,6 +1276,38 @@
             canonicalizedObj = obj;
         }
         return canonicalizedObj;
+    }
+    // Values of these types aren't valid JSON values, and JSON.stringify() omits them when they're
+    // encountered as object property values (or replaces them with null when encountered as array
+    // elements). We replicate that behavior ourselves in canonicalize() above.
+    function isUnrepresentableInJson(value) {
+        return typeof value === 'undefined' || typeof value === 'function' || typeof value === 'symbol';
+    }
+    function unboxJsonPrimitiveWrapper(value) {
+        if (typeof value !== 'object' || value === null) {
+            return value;
+        }
+        const objectTag = Object.prototype.toString.call(value);
+        try {
+            switch (objectTag) {
+                case '[object String]':
+                    return String.prototype.valueOf.call(value);
+                case '[object Number]':
+                    return Number.prototype.valueOf.call(value);
+                case '[object Boolean]':
+                    return Boolean.prototype.valueOf.call(value);
+                case '[object BigInt]':
+                    return BigInt.prototype.valueOf.call(value);
+                default:
+                    return value;
+            }
+        }
+        catch (_a) {
+            // Weird - maybe `value` isn't really a boxed primitive, but is spoofing being a boxed
+            // primitive using Symbol.toStringTag.
+            // In that case, let's just return it unchanged:
+            return value;
+        }
     }
 
     class ArrayDiff extends Diff {
@@ -965,19 +1336,40 @@
             // See bug report at https://github.com/microsoft/TypeScript/issues/61398.
             return patch.map(p => unixToWin(p));
         }
-        return Object.assign(Object.assign({}, patch), { hunks: patch.hunks.map(hunk => (Object.assign(Object.assign({}, hunk), { lines: hunk.lines.map((line, i) => {
+        return {
+            ...patch,
+            hunks: patch.hunks.map(hunk => ({
+                ...hunk,
+                lines: hunk.lines.map((line, i) => {
                     var _a;
                     return (line.startsWith('\\') || line.endsWith('\r') || ((_a = hunk.lines[i + 1]) === null || _a === void 0 ? void 0 : _a.startsWith('\\')))
                         ? line
                         : line + '\r';
-                }) }))) });
+                })
+            }))
+        };
     }
     function winToUnix(patch) {
         if (Array.isArray(patch)) {
             // (See comment above equivalent line in unixToWin)
             return patch.map(p => winToUnix(p));
         }
-        return Object.assign(Object.assign({}, patch), { hunks: patch.hunks.map(hunk => (Object.assign(Object.assign({}, hunk), { lines: hunk.lines.map(line => line.endsWith('\r') ? line.substring(0, line.length - 1) : line) }))) });
+        return {
+            ...patch,
+            hunks: patch.hunks.map(hunk => ({
+                ...hunk,
+                lines: hunk.lines.map((line, i) => {
+                    var _a;
+                    // A trailing '\r' on a line immediately followed by a "\ No newline at end of file"
+                    // marker is not a Windows line ending (a Windows EOL is '\r\n'); it's a literal carriage
+                    // return in the final line's content. Stripping it would corrupt the content, so we leave
+                    // such lines alone. (This mirrors the equivalent guard in unixToWin.)
+                    return (line.endsWith('\r') && !((_a = hunk.lines[i + 1]) === null || _a === void 0 ? void 0 : _a.startsWith('\\')))
+                        ? line.substring(0, line.length - 1)
+                        : line;
+                })
+            }))
+        };
     }
     /**
      * Returns true if the patch consistently uses Unix line endings (or only involves one line and has
@@ -987,7 +1379,7 @@
         if (!Array.isArray(patch)) {
             patch = [patch];
         }
-        return !patch.some(index => index.hunks.some(hunk => hunk.lines.some(line => !line.startsWith('\\') && line.endsWith('\r'))));
+        return !patch.some(index => index.hunks.some(hunk => hunk.lines.some((line, i) => { var _a; return !line.startsWith('\\') && line.endsWith('\r') && !((_a = hunk.lines[i + 1]) === null || _a === void 0 ? void 0 : _a.startsWith('\\')); })));
     }
     /**
      * Returns true if the patch uses Windows line endings and only Windows line endings.
@@ -996,7 +1388,11 @@
         if (!Array.isArray(patch)) {
             patch = [patch];
         }
-        return patch.some(index => index.hunks.some(hunk => hunk.lines.some(line => line.endsWith('\r'))))
+        return patch.some(index => index.hunks.some(hunk => hunk.lines.some(
+        // A trailing '\r' before a "\ No newline at end of file" marker is a literal carriage
+        // return in the final line's content, not a Windows line ending, so it isn't evidence that
+        // the patch uses Windows line endings.
+        (line, i) => { var _a; return line.endsWith('\r') && !((_a = hunk.lines[i + 1]) === null || _a === void 0 ? void 0 : _a.startsWith('\\')); })))
             && patch.every(index => index.hunks.every(hunk => hunk.lines.every((line, i) => { var _a; return line.startsWith('\\') || line.endsWith('\r') || ((_a = hunk.lines[i + 1]) === null || _a === void 0 ? void 0 : _a.startsWith('\\')); })));
     }
 
@@ -1015,6 +1411,16 @@
      */
     function parsePatch(uniDiff) {
         const diffstr = uniDiff.split(/\n/), list = [];
+        // If the final line of the patch is missing the trailing newline character
+        // that should be present, we forgive that, but if the final character of
+        // the patch is a newline as expected, we don't consider there to be a
+        // further blank line afterwards. We remove that blank line here:
+        if (diffstr[diffstr.length - 1] == '') {
+            diffstr.pop();
+        }
+        // In a patch that uses Windows line endings throughout, a blank context line whose leading space
+        // has been stripped (e.g. by an editor trimming trailing whitespace) is '\r' rather than ''.
+        const isWindowsPatch = diffstr.length > 0 && diffstr.every(line => line.endsWith('\r'));
         let i = 0;
         // These helper functions identify line types that can appear between files
         // in a multi-file patch. Keeping them in one place avoids subtle
@@ -1037,6 +1443,12 @@
         // Matches `@@ ...` hunk header lines.
         function isHunkHeader(line) {
             return (/^@@\s/).test(line);
+        }
+        // Matches the `-- ` line that `git format-patch` writes after the last
+        // hunk of each patch email, before the email's signature (by default, the
+        // Git version number).
+        function isEmailSignatureSeparator(line) {
+            return line === '-- ';
         }
         function parseIndex() {
             var _a;
@@ -1169,7 +1581,8 @@
                     //       -- ExplodingCabbage
                     const headerMatch = (/^(?:Index:|diff(?: -r \w+)+)\s+/).exec(line);
                     if (headerMatch) {
-                        index.index = line.substring(headerMatch[0].length).trim();
+                        // Inverse of the quoteFileNameIfNeeded applied to the `Index:` line by formatPatch
+                        index.index = unquoteIfQuoted(line.substring(headerMatch[0].length).trim());
                     }
                 }
                 i++;
@@ -1394,7 +1807,7 @@
                                 bytes.push(parseInt(s.substring(j + 1, j + 4), 8));
                                 j += 4;
                             }
-                            result += new TextDecoder('utf-8').decode(new Uint8Array(bytes));
+                            result += new TextDecoder('utf-8', { ignoreBOM: true }).decode(new Uint8Array(bytes));
                             continue; // j already points at the next character
                         }
                         // Note that in C, there are also three kinds of hex escape sequences:
@@ -1462,7 +1875,8 @@
             }
             let addCount = 0, removeCount = 0;
             for (; i < diffstr.length && (removeCount < hunk.oldLines || addCount < hunk.newLines || ((_a = diffstr[i]) === null || _a === void 0 ? void 0 : _a.startsWith('\\'))); i++) {
-                const operation = (diffstr[i].length == 0 && i != (diffstr.length - 1)) ? ' ' : diffstr[i][0];
+                const isBlankContextLine = diffstr[i] === '' || (isWindowsPatch && diffstr[i] === '\r');
+                const operation = isBlankContextLine ? ' ' : diffstr[i][0];
                 if (operation === '+' || operation === '-' || operation === ' ' || operation === '\\') {
                     hunk.lines.push(diffstr[i]);
                     if (operation === '+') {
@@ -1489,18 +1903,19 @@
             }
             // Perform sanity checking
             if (addCount !== hunk.newLines) {
-                throw new Error('Added line count did not match for hunk at line ' + (chunkHeaderIndex + 1));
+                throw new Error(`New line count did not match for hunk at line ${chunkHeaderIndex + 1}; expected ${hunk.newLines} but got ${addCount}`);
             }
             if (removeCount !== hunk.oldLines) {
-                throw new Error('Removed line count did not match for hunk at line ' + (chunkHeaderIndex + 1));
+                throw new Error(`Old line count did not match for hunk at line ${chunkHeaderIndex + 1}; expected ${hunk.oldLines} but got ${removeCount}`);
             }
             // Check for extra hunk-body-like lines after the declared line counts
             // were exhausted. If the very next line starts with ' ', '+', or '-',
             // the hunk's line counts were probably wrong — unless it's a file
             // header (--- or +++), which legitimately appears immediately after a
-            // hunk in multi-file diffs without Index lines.
+            // hunk in multi-file diffs without Index lines, or the `-- ` line that
+            // precedes the signature at the end of a `git format-patch` email.
             if (i < diffstr.length && diffstr[i] && (/^[+ -]/).test(diffstr[i])
-                && !isFileHeader(diffstr[i])) {
+                && !isFileHeader(diffstr[i]) && !isEmailSignatureSeparator(diffstr[i])) {
                 throw new Error('Hunk at line ' + (chunkHeaderIndex + 1)
                     + ' has more lines than expected (expected '
                     + hunk.oldLines + ' old lines and ' + hunk.newLines + ' new lines)');
@@ -1514,41 +1929,27 @@
     }
 
     // Iterator that traverses in the range of [min, max], stepping
-    // by distance from a given start position. I.e. for [0, 4], with
-    // start of 2, this will iterate 2, 3, 1, 4, 0.
-    function distanceIterator (start, minLine, maxLine) {
-        let wantForward = true, backwardExhausted = false, forwardExhausted = false, localOffset = 1;
-        return function iterator() {
-            if (wantForward && !forwardExhausted) {
-                if (backwardExhausted) {
-                    localOffset++;
-                }
-                else {
-                    wantForward = false;
-                }
-                // Check if trying to fit beyond text length, and if not, check it fits
-                // after offset location (or desired location on first iteration)
-                if (start + localOffset <= maxLine) {
-                    return start + localOffset;
-                }
-                forwardExhausted = true;
+    // by distance from a given start position, including the start itself.
+    // For [0, 4], with start of 2, this will iterate 2, 3, 1, 4, 0.
+    function* distanceIterator (start, minLine, maxLine) {
+        if (minLine > maxLine) {
+            return;
+        }
+        if (start < minLine) {
+            start = minLine;
+        }
+        if (start > maxLine) {
+            start = maxLine;
+        }
+        yield start;
+        for (let distance = 1; start - distance >= minLine || start + distance <= maxLine; distance++) {
+            if (start + distance <= maxLine) {
+                yield start + distance;
             }
-            if (!backwardExhausted) {
-                if (!forwardExhausted) {
-                    wantForward = true;
-                }
-                // Check if trying to fit before text beginning, and if not, check it fits
-                // before offset location
-                if (minLine <= start - localOffset) {
-                    return start - localOffset++;
-                }
-                backwardExhausted = true;
-                return iterator();
+            if (start - distance >= minLine) {
+                yield start - distance;
             }
-            // We tried to fit hunk before text beginning and beyond text length, then
-            // hunk can't fit on the text. Return undefined
-            return undefined;
-        };
+        }
     }
 
     /**
@@ -1587,6 +1988,17 @@
         if (patches.length > 1) {
             throw new Error('applyPatch only works with a single input.');
         }
+        // If `patch` was e.g. an empty string output by `diff -u somefile completelyidenticalfile`,
+        // then pass a no-hunk patch to `applyStructuredPatch` so it no-ops after validating `options`.
+        if (patches.length == 0) {
+            patches = [{
+                    oldFileName: undefined,
+                    newFileName: undefined,
+                    oldHeader: undefined,
+                    newHeader: undefined,
+                    hunks: []
+                }];
+        }
         return applyStructuredPatch(source, patches[0], options);
     }
     function applyStructuredPatch(source, patch, options = {}) {
@@ -1608,48 +2020,60 @@
         if (!hunks.length) {
             return source;
         }
-        // Before anything else, handle EOFNL insertion/removal. If the patch tells us to make a change
-        // to the EOFNL that is redundant/impossible - i.e. to remove a newline that's not there, or add a
-        // newline that already exists - then we either return false and fail to apply the patch (if
-        // fuzzFactor is 0) or simply ignore the problem and do nothing (if fuzzFactor is >0).
-        // If we do need to remove/add a newline at EOF, this will always be in the final hunk:
-        let prevLine = '', removeEOFNL = false, addEOFNL = false;
+        let prevLine = '', newNoNlAtEof = false, oldNoNlAtEof = false;
+        // Parse "No newline at end of file" lines
         for (let i = 0; i < hunks[hunks.length - 1].lines.length; i++) {
             const line = hunks[hunks.length - 1].lines[i];
             if (line[0] == '\\') {
                 if (prevLine[0] == '+') {
-                    removeEOFNL = true;
+                    newNoNlAtEof = true;
                 }
                 else if (prevLine[0] == '-') {
-                    addEOFNL = true;
+                    oldNoNlAtEof = true;
+                }
+                else {
+                    newNoNlAtEof = true;
+                    oldNoNlAtEof = true;
                 }
             }
             prevLine = line;
         }
-        if (removeEOFNL) {
-            if (addEOFNL) {
-                // This means the final line gets changed but doesn't have a trailing newline in either the
-                // original or patched version. In that case, we do nothing if fuzzFactor > 0, and if
-                // fuzzFactor is 0, we simply validate that the source file has no trailing newline.
-                if (!fuzzFactor && lines[lines.length - 1] == '') {
-                    return false;
-                }
-            }
-            else if (lines[lines.length - 1] == '') {
-                lines.pop();
-            }
-            else if (!fuzzFactor) {
+        const sourceHadNlAtEof = lines[lines.length - 1] == '';
+        // Validation - if we have NO fuzz factor, and...
+        if (!fuzzFactor) {
+            // ... the patch says source has no newline at EOF while source actually has one, then fail:
+            if (oldNoNlAtEof && sourceHadNlAtEof) {
                 return false;
             }
-        }
-        else if (addEOFNL) {
-            if (lines[lines.length - 1] != '') {
-                lines.push('');
-            }
-            else if (!fuzzFactor) {
+            // ... patch tells us to remove the newline at EOF, but `source` doesn't have one, then fail:
+            if (!oldNoNlAtEof && newNoNlAtEof && !sourceHadNlAtEof) {
                 return false;
             }
+            // Note that there is no scenario where the patch definitively tells us that the old and new
+            // files both have a newline at EOF, because this is indistinguishable from a patch where no
+            // hunk ever reaches the end of the file. That is why the case immediately above is limited
+            // only to patches that tell us to REMOVE a trailing NL that doesn't exist. One might expect
+            // to also encounter patches that explicitly tell us that a trailing NL was present without
+            // telling us to remove it, but actually, such a patch cannot exist.
         }
+        // Before doing insertions or deletions, remove the trailing empty string from `lines`.
+        // It isn't really a line; it just indicated that there was a NL at EOF.
+        if (sourceHadNlAtEof) {
+            lines.pop();
+        }
+        // Record whether, at the end of the patching process, we need to append a newline at EOF.
+        // We might do this either
+        // 1. to insert a NL the patch tells us to OR
+        // 2. to preserve a NL already present in `source`, if the patch doesn't tell us to remove it
+        // (If BOTH conditions 1 and 2 are true - i.e. we're in fuzzy mode being told to add a trailing
+        // newline to a source that already has one) we'll still only add one trailing NL, not two.)
+        const addNewlineAtEofAfterFinishingHunks = 
+        // Condition 1: Patch tells us to add a NL at EOF
+        (oldNoNlAtEof && !newNoNlAtEof) ||
+            // Condition 2: We had a NL at EOF already, and no reason to remove it
+            (sourceHadNlAtEof && (oldNoNlAtEof == newNoNlAtEof));
+        // Used for memoisation in applyHunk; see the implementation.
+        let failedHunkMatches;
         /**
          * Checks if the hunk can be made to fit at the provided location with at most `maxErrors`
          * insertions, substitutions, or deletions, while ensuring also that:
@@ -1663,20 +2087,43 @@
          * `replacementLines`. Otherwise, returns null.
          */
         function applyHunk(hunkLines, toPos, maxErrors, hunkLinesI = 0, lastContextLineMatched = true, patchedLines = [], patchedLinesLength = 0) {
+            // Note that the implementation here is just a wrapper around _applyHunk that memoises the
+            // results so that, when the chain of recursive calls reaches a state that has been explored
+            // before, it can terminate immediately. If you were to call _applyHunk instead of applyHunk,
+            // you'd get the same output but with no memoisation (and thus worse performance).
+            // If, in a previous call to applyHunk, we've already tested this exact combo of
+            // (toPos, hunkLinesI, lastContextLineMatched),
+            // with a maxErrors value at least equal to that of our current call, and we failed, then we
+            // know we're going to fail again now and can skip the attempt.
+            const stateKey = `${toPos},${hunkLinesI},${lastContextLineMatched}`, failureMaxErrors = failedHunkMatches.get(stateKey);
+            if (failureMaxErrors !== undefined && failureMaxErrors >= maxErrors) {
+                return null;
+            }
+            const result = _applyHunk(hunkLines, toPos, maxErrors, hunkLinesI, lastContextLineMatched, patchedLines, patchedLinesLength);
+            if (!result) {
+                failedHunkMatches.set(stateKey, maxErrors);
+            }
+            return result;
+        }
+        // See comment on applyHunk above
+        function _applyHunk(hunkLines, toPos, maxErrors, hunkLinesI, lastContextLineMatched, patchedLines, patchedLinesLength) {
+            var _a;
             let nConsecutiveOldContextLines = 0;
             let nextContextLineMustMatch = false;
             for (; hunkLinesI < hunkLines.length; hunkLinesI++) {
-                const hunkLine = hunkLines[hunkLinesI], operation = (hunkLine.length > 0 ? hunkLine[0] : ' '), content = (hunkLine.length > 0 ? hunkLine.substr(1) : hunkLine);
+                // A blank context line whose leading space was stripped is '' (or '\r' in a Windows patch),
+                // and its whole value is the content of the blank line.
+                const hunkLine = hunkLines[hunkLinesI], isUnprefixedBlankLine = hunkLine === '' || hunkLine === '\r', operation = isUnprefixedBlankLine ? ' ' : hunkLine[0], content = isUnprefixedBlankLine ? hunkLine : hunkLine.substr(1), sourceLine = lines[toPos];
                 if (operation === '-') {
-                    if (compareLine(toPos + 1, lines[toPos], operation, content)) {
+                    if (sourceLine !== undefined && compareLine(toPos + 1, sourceLine, operation, content)) {
                         toPos++;
                         nConsecutiveOldContextLines = 0;
                     }
                     else {
-                        if (!maxErrors || lines[toPos] == null) {
+                        if (!maxErrors || sourceLine === undefined) {
                             return null;
                         }
-                        patchedLines[patchedLinesLength] = lines[toPos];
+                        patchedLines[patchedLinesLength] = sourceLine;
                         return applyHunk(hunkLines, toPos + 1, maxErrors - 1, hunkLinesI, false, patchedLines, patchedLinesLength + 1);
                     }
                 }
@@ -1691,8 +2138,13 @@
                 }
                 if (operation === ' ') {
                     nConsecutiveOldContextLines++;
-                    patchedLines[patchedLinesLength] = lines[toPos];
-                    if (compareLine(toPos + 1, lines[toPos], operation, content)) {
+                    patchedLines[patchedLinesLength] = sourceLine;
+                    if (sourceLine !== undefined && compareLine(toPos + 1, sourceLine, operation, content)) {
+                        // Only if we've got no fuzz factor, strictly enforce that a context line the patch says
+                        // is the non-newline-terminated last line of the file really is precisely that:
+                        if (!fuzzFactor && ((_a = hunkLines[hunkLinesI + 1]) === null || _a === void 0 ? void 0 : _a[0]) === '\\' && toPos !== lines.length - 1) {
+                            return null;
+                        }
                         patchedLinesLength++;
                         lastContextLineMatched = true;
                         nextContextLineMustMatch = false;
@@ -1708,7 +2160,7 @@
                         // 3. lines contains a *deletion* not included in the patch context
                         // The first two options are of course only possible if the line from lines is non-null -
                         // i.e. only option 3 is possible if we've overrun the end of the old file.
-                        return (lines[toPos] && (applyHunk(hunkLines, toPos + 1, maxErrors - 1, hunkLinesI + 1, false, patchedLines, patchedLinesLength + 1) || applyHunk(hunkLines, toPos + 1, maxErrors - 1, hunkLinesI, false, patchedLines, patchedLinesLength + 1)) || applyHunk(hunkLines, toPos, maxErrors - 1, hunkLinesI + 1, false, patchedLines, patchedLinesLength));
+                        return (sourceLine !== undefined && (applyHunk(hunkLines, toPos + 1, maxErrors - 1, hunkLinesI + 1, false, patchedLines, patchedLinesLength + 1) || applyHunk(hunkLines, toPos + 1, maxErrors - 1, hunkLinesI, false, patchedLines, patchedLinesLength + 1)) || applyHunk(hunkLines, toPos, maxErrors - 1, hunkLinesI + 1, false, patchedLines, patchedLinesLength));
                     }
                 }
             }
@@ -1728,13 +2180,19 @@
         let prevHunkOffset = 0;
         for (let i = 0; i < hunks.length; i++) {
             const hunk = hunks[i];
+            failedHunkMatches = new Map();
             let hunkResult;
             const maxLine = lines.length - hunk.oldLines + fuzzFactor;
             let toPos;
             for (let maxErrors = 0; maxErrors <= fuzzFactor; maxErrors++) {
-                toPos = hunk.oldStart + prevHunkOffset - 1;
-                const iterator = distanceIterator(toPos, minLine, maxLine);
-                for (; toPos !== undefined; toPos = iterator()) {
+                // If e.g. the previous hunk was fit 20 lines later than where the patch said it should fit,
+                // then start trying to fit THIS hunk 20 lines later than where the patch says, too...
+                let fitStart = hunk.oldStart + prevHunkOffset - 1;
+                // ... except, if that start point would make the hunk spill over past the end of the file,
+                // adjust the start point for our search to look at the last place it could possibly fit
+                // with no fuzzing:
+                fitStart = Math.min(fitStart, lines.length - hunk.oldLines);
+                for (toPos of distanceIterator(fitStart, minLine, maxLine)) {
                     hunkResult = applyHunk(hunk.lines, toPos, maxErrors);
                     if (hunkResult) {
                         break;
@@ -1767,6 +2225,9 @@
         for (let i = minLine; i < lines.length; i++) {
             resultLines.push(lines[i]);
         }
+        if (addNewlineAtEofAfterFinishingHunks) {
+            resultLines.push('');
+        }
         return resultLines.join('\n');
     }
     /**
@@ -1784,25 +2245,51 @@
     function applyPatches(uniDiff, options) {
         const spDiff = typeof uniDiff === 'string' ? parsePatch(uniDiff) : uniDiff;
         let currentIndex = 0;
-        function processIndex() {
-            const index = spDiff[currentIndex++];
-            if (!index) {
-                return options.complete();
-            }
-            options.loadFile(index, function (err, data) {
-                if (err) {
-                    return options.complete(err);
+        /**
+         * Repeatedly feed the next index (i.e. next StructuredPatch object) to options.loadFile and
+         * options.patched, waiting for options.patched to call the `callback` we give it as the last
+         * argument to signal that we should proceed to the next index.
+         *
+         * The complication is that we don't know whether `loadFile` and `patched` are sync or async, and
+         * need to support both possibilities, without growing the stack indefinitely in the sync case.
+         *
+         * To handle this, we attempt to use an ordinary loop to loop over the indexes, but check, at the
+         * end of each loop, whether the `callback` has been called yet. If it has not, then `patched`
+         * must be async, so we break out of the loop instead of continuing - and wait for `callback`
+         * call `process` again to resume processing.
+         */
+        function process() {
+            while (true) {
+                if (currentIndex >= spDiff.length) {
+                    return options.complete();
                 }
-                const updatedContent = applyPatch(data, index, options);
-                options.patched(index, updatedContent, function (err) {
+                const index = spDiff[currentIndex++];
+                let synchronous = true;
+                let completedSynchronously = false;
+                options.loadFile(index, function (err, data) {
                     if (err) {
                         return options.complete(err);
                     }
-                    processIndex();
+                    const updatedContent = applyPatch(data, index, options);
+                    options.patched(index, updatedContent, function (err) {
+                        if (err) {
+                            return options.complete(err);
+                        }
+                        if (synchronous) {
+                            completedSynchronously = true;
+                        }
+                        else {
+                            process();
+                        }
+                    });
                 });
-            });
+                if (!completedSynchronously) {
+                    synchronous = false;
+                    return;
+                }
+            }
         }
-        processIndex();
+        process();
     }
 
     function swapPrefix(fileName) {
@@ -1822,7 +2309,17 @@
             // (See comment in unixToWin for why we need the pointless-looking anonymous function here)
             return structuredPatch.map(patch => reversePatch(patch)).reverse();
         }
-        const reversed = Object.assign(Object.assign({}, structuredPatch), { oldFileName: structuredPatch.isGit ? swapPrefix(structuredPatch.newFileName) : structuredPatch.newFileName, oldHeader: structuredPatch.newHeader, newFileName: structuredPatch.isGit ? swapPrefix(structuredPatch.oldFileName) : structuredPatch.oldFileName, newHeader: structuredPatch.oldHeader, oldMode: structuredPatch.newMode, newMode: structuredPatch.oldMode, isCreate: structuredPatch.isDelete, isDelete: structuredPatch.isCreate, hunks: structuredPatch.hunks.map(hunk => {
+        const reversed = {
+            ...structuredPatch,
+            oldFileName: structuredPatch.isGit ? swapPrefix(structuredPatch.newFileName) : structuredPatch.newFileName,
+            oldHeader: structuredPatch.newHeader,
+            newFileName: structuredPatch.isGit ? swapPrefix(structuredPatch.oldFileName) : structuredPatch.oldFileName,
+            newHeader: structuredPatch.oldHeader,
+            oldMode: structuredPatch.newMode,
+            newMode: structuredPatch.oldMode,
+            isCreate: structuredPatch.isDelete,
+            isDelete: structuredPatch.isCreate,
+            hunks: structuredPatch.hunks.map(hunk => {
                 return {
                     oldLines: hunk.newLines,
                     oldStart: hunk.newStart,
@@ -1838,7 +2335,8 @@
                         return l;
                     })
                 };
-            }) });
+            })
+        };
         if (structuredPatch.isCopy) {
             // Reversing a copy means deleting the file that was created by the copy.
             // The "old" file in the reversed patch is the copy destination (which
@@ -1868,9 +2366,14 @@
 
     /**
      * Returns true if the filename contains characters that require C-style
-     * quoting (as used by Git and GNU diffutils in diff output).
+     * quoting (as used by Git and GNU diffutils in diff output), or if it
+     * contains leading or trailing spaces (in which case GNU `diff -u`, though
+     * not Git, will also quote the filename).
      */
     function needsQuoting(s) {
+        if (s.startsWith(' ') || s.endsWith(' ')) {
+            return true;
+        }
         for (let i = 0; i < s.length; i++) {
             if (s[i] < '\x20' || s[i] > '\x7e' || s[i] === '"' || s[i] === '\\') {
                 return true;
@@ -1968,12 +2471,7 @@
         else {
             optionsObj = options;
         }
-        if (typeof optionsObj.context === 'undefined') {
-            optionsObj.context = 4;
-        }
-        // We copy this into its own variable to placate TypeScript, which thinks
-        // optionsObj.context might be undefined in the callbacks below.
-        const context = optionsObj.context;
+        const { context = 4 } = optionsObj;
         // @ts-expect-error (runtime check for something that is correctly a static type error)
         if (optionsObj.newlineIsToken) {
             throw new Error('newlineIsToken may not be used with patch-generation functions, only with diffing functions');
@@ -1983,12 +2481,15 @@
         }
         else {
             const { callback } = optionsObj;
-            diffLines(oldStr, newStr, Object.assign(Object.assign({}, optionsObj), { callback: (diff) => {
+            diffLines(oldStr, newStr, {
+                ...optionsObj,
+                callback: (diff) => {
                     const patch = diffLinesResultToPatch(diff);
                     // TypeScript is unhappy without the cast because it does not understand that `patch` may
                     // be undefined here only if `callback` is StructuredPatchCallbackAbortable:
                     callback(patch);
-                } }));
+                }
+            });
         }
         function diffLinesResultToPatch(diff) {
             // STEP 1: Build up the patch with no "\ No newline at end of file" lines and with the arrays
@@ -2149,10 +2650,15 @@
                 ret.push('copy from ' + quoteFileNameIfNeeded(((_e = patch.oldFileName) !== null && _e !== void 0 ? _e : '').replace(/^a\//, '')));
                 ret.push('copy to ' + quoteFileNameIfNeeded(((_f = patch.newFileName) !== null && _f !== void 0 ? _f : '').replace(/^b\//, '')));
             }
+            if (patch.isBinary) {
+                const oldName = patch.isCreate ? '/dev/null' : patch.oldFileName;
+                const newName = patch.isDelete ? '/dev/null' : patch.newFileName;
+                ret.push('Binary files ' + quoteFileNameIfNeeded(oldName) + ' and ' + quoteFileNameIfNeeded(newName) + ' differ');
+            }
         }
         else {
             if (headerOptions.includeIndex && patch.oldFileName == patch.newFileName && patch.oldFileName !== undefined) {
-                ret.push('Index: ' + patch.oldFileName);
+                ret.push('Index: ' + quoteFileNameIfNeeded(patch.oldFileName));
             }
             if (headerOptions.includeUnderline) {
                 ret.push('===================================================================');
@@ -2195,14 +2701,17 @@
         }
         else {
             const { callback } = options;
-            structuredPatch(oldFileName, newFileName, oldStr, newStr, oldHeader, newHeader, Object.assign(Object.assign({}, options), { callback: patchObj => {
+            structuredPatch(oldFileName, newFileName, oldStr, newStr, oldHeader, newHeader, {
+                ...options,
+                callback: patchObj => {
                     if (!patchObj) {
                         callback(undefined);
                     }
                     else {
                         callback(formatPatch(patchObj, options.headerOptions));
                     }
-                } }));
+                }
+            });
         }
     }
     function createPatch(fileName, oldStr, newStr, oldHeader, newHeader, options) {
