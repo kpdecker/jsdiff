@@ -1,6 +1,6 @@
 # Release Notes
 
-## 10.0.0 (prerelease)
+## 10.0.0
 
 Many performance improvements (including fixing potential denial-of-service vulns), significant correctness improvements to patch-generation and patch-applying functions, plus many minor correctness improvements. A full list of changes:
 
