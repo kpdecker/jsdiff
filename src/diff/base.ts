@@ -443,6 +443,22 @@ export default class Diff<
       prefixLen++;
     }
 
+    // When either rump is empty, every remaining token is an edit. There is no
+    // need to collect the distinct values in the other rump.
+    if (prefixLen === minLen) {
+      return {
+        prefixLen,
+        discard: {
+          oldSkNorm: [],
+          newSkNorm: [],
+          oldSkToOrig: [],
+          newSkToOrig: [],
+          discardedOld: oldNormalized.length - prefixLen,
+          discardedNew: newNormalized.length - prefixLen
+        }
+      };
+    }
+
     // The values occurring anywhere in each side's rump; a rump token whose value is absent from
     // the other side's set is dropped.
     const oldValues = new Set<TokenT>();
