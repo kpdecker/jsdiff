@@ -31,6 +31,7 @@ A full release may be completed by first updating the `"version"` property in pa
 ```
 yarn clean
 yarn build
+yarn pack  # Check the output! Any new files we need to .npmignore?
 yarn npm publish
 ```
 
