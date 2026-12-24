@@ -3,9 +3,14 @@ import type { StructuredPatch, DiffLinesOptionsAbortable, DiffLinesOptionsNonabo
 
 /**
  * Returns true if the filename contains characters that require C-style
- * quoting (as used by Git and GNU diffutils in diff output).
+ * quoting (as used by Git and GNU diffutils in diff output), or if it
+ * contains leading or trailing spaces (in which case GNU `diff -u`, though
+ * not Git, will also quote the filename).
  */
 function needsQuoting(s: string): boolean {
+  if (s.startsWith(' ') || s.endsWith(' ')) {
+    return true;
+  }
   for (let i = 0; i < s.length; i++) {
     if (s[i] < '\x20' || s[i] > '\x7e' || s[i] === '"' || s[i] === '\\') {
       return true;

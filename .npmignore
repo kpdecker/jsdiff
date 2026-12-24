@@ -1,7 +1,9 @@
 .eslint.config.mjs
 .gitignore
 .npmignore
+.pnp.*
 .vscode
+.yarn
 .zed
 test-d
 components
