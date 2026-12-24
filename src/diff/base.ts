@@ -2,25 +2,60 @@ import type {ChangeObject, AllDiffOptions, AbortableDiffOptions, DiffCallbackNon
 import {enqueueTask} from '../util/yield.js';
 
 /**
- * Like a ChangeObject, but with no value and an extra `previousComponent` property.
- * While the diff algorithm runs, components are chained back-to-front via `.previousComponent`
- * (each path through the edit graph owns the tail of such a chain); once a path reaches the end,
- * `done` converts the chain into an array in output order, dropping the links; buildValues then
- * fills in the values before the components are returned to the caller.
+ * Like a ChangeObject, but with no value. buildValues fills in the values before the components
+ * are returned to the caller.
  */
 interface DraftChangeObject {
     added: boolean;
     removed: boolean;
     count: number;
-    previousComponent?: DraftChangeObject;
 
     // Only added in buildValues:
     value?: any;
 }
 
-interface Path {
-  oldPos: number;
-  lastComponent: DraftChangeObject | undefined
+/** Marks a diagonal without a path in `bestPath`. (Real values of oldPos are never below -1.) */
+const NO_PATH = -2;
+
+/**
+ * Records the moves chosen by the main loop: for each edit length (a "row") and each diagonal
+ * visited, whether the best path to that diagonal ended with a deletion or with an insertion.
+ * Takes one bit per move. Rows are packed into larger blocks, since there can be very many of them.
+ */
+class MoveLog {
+  private blocks: Uint8Array[] = [];
+  private starts: number[] = [];
+  private minDiagonals: number[] = [];
+  private block = new Uint8Array(0);
+  private used = 0;
+
+  get rowCount() {
+    return this.starts.length;
+  }
+
+  addRow(minDiagonal: number, maxDiagonal: number) {
+    const size = maxDiagonal < minDiagonal ? 0 : ((maxDiagonal - minDiagonal) >> 4) + 1;
+    if (this.used + size > this.block.length) {
+      this.block = new Uint8Array(Math.max(4096, size * 4));
+      this.used = 0;
+    }
+    this.blocks.push(this.block);
+    this.starts.push(this.used);
+    this.minDiagonals.push(minDiagonal);
+    this.used += size;
+  }
+
+  /** Marks the move to diagonal k in the last row as a deletion. Unmarked moves are insertions. */
+  setDeletion(k: number) {
+    const row = this.starts.length - 1,
+          i = (k - this.minDiagonals[row]) >> 1;
+    this.block[this.starts[row] + (i >> 3)] |= 1 << (i & 7);
+  }
+
+  isDeletion(row: number, k: number): boolean {
+    const i = (k - this.minDiagonals[row]) >> 1;
+    return (this.blocks[row][this.starts[row] + (i >> 3)] & (1 << (i & 7))) !== 0;
+  }
 }
 
 /**
@@ -109,23 +144,12 @@ export default class Diff<
     options: AllDiffOptions & Partial<TimeoutOption> & Partial<MaxEditLengthOption>,
     callback: DiffCallbackAbortable<ValueT> | DiffCallbackNonabortable<ValueT> | undefined
   ): ChangeObject<ValueT>[] | undefined {
-    const done = (lastComponent: DraftChangeObject | undefined) => {
+    const done = (components: DraftChangeObject[]) => {
       // The main Myers algorithm loop (henceforth "the main loop", implemented below via repeated
       // calls to execEditLength) produced components for the skeleton of the rump only (the rump
       // being each input minus its cut common prefix, and the skeleton the rump minus its dropped
-      // tokens), as a back-to-front linked list. Walk it into an array in output order (detaching
-      // the links as we go, so the components end up as plain objects), then reinstate the dropped
-      // tokens and the cut prefix with expandDiscarded, before buildValues (which slices the
-      // *original* token arrays by component count).
-      let components: DraftChangeObject[] = [];
-      for (let component = lastComponent; component;) {
-        const previous = component.previousComponent;
-        delete component.previousComponent;
-        components.push(component);
-        component = previous;
-      }
-      components.reverse();
-
+      // tokens). Reinstate the dropped tokens and the cut prefix with expandDiscarded, before
+      // buildValues (which slices the *original* token arrays by component count).
       if (plan) {
         components = this.expandDiscarded(components, plan, options);
       }
@@ -190,15 +214,43 @@ export default class Diff<
       return undefined;
     }
 
-    // Seed editLength = 0, i.e. the content starts with the same values
-    const initialPath: Path = { oldPos: -1, lastComponent: undefined };
-    let newPos = this.extractCommon(initialPath, newNormalized, oldNormalized, 0, options);
-    if (initialPath.oldPos + 1 >= oldLen && newPos + 1 >= newLen) {
-      // The main loop's inputs are unchanged; the full inputs differ only by dropped tokens.
-      return done(initialPath.lastComponent);
+    // With custom equality, matchEnds remembers how far each match went, so that rebuilding the
+    // path in buildComponents never calls the user's comparator again. (It could be slow, or could
+    // even give a different answer.) No two paths start matching at the same pair of positions, so
+    // that pair identifies the match.
+    const matchEnds = new Map<number, number>();
+    function matchKey(oldPos: number, k: number) {
+      return (oldPos + 1) * (newLen + 1) + oldPos - k + 1;
     }
 
-    // bestPath[offset + k] holds the furthest-reaching path on diagonal k = oldPos - newPos.
+    // Follows diagonal k from oldPos for as long as the tokens match, and returns the oldPos reached
+    const skipCommon = (oldPos: number, k: number): number => {
+      const start = oldPos,
+            oldEnd = Math.min(oldLen, newLen + k);
+      while (oldPos + 1 < oldEnd && this.equals(oldNormalized[oldPos + 1], newNormalized[oldPos + 1 - k], options)) {
+        oldPos++;
+      }
+      if (!plan && oldPos > start) {
+        matchEnds.set(matchKey(start, k), oldPos);
+      }
+      return oldPos;
+    };
+    const replayCommon = plan
+      ? skipCommon
+      : (oldPos: number, k: number) => matchEnds.get(matchKey(oldPos, k)) ?? oldPos;
+
+    const moves = new MoveLog();
+
+    // Seed editLength = 0, i.e. the content starts with the same values
+    const seedOldPos = skipCommon(-1, 0);
+    if (seedOldPos + 1 >= oldLen && seedOldPos + 1 >= newLen) {
+      // The main loop's inputs are unchanged; the full inputs differ only by dropped tokens.
+      return done(this.buildComponents(moves, 0, replayCommon, options));
+    }
+
+    // bestPath[offset + k] holds the oldPos reached by the furthest-reaching path on diagonal
+    // k = oldPos - newPos, or NO_PATH. How each path got there is recorded separately, in
+    // moves, at a cost of one bit per step; this keeps the loop free of object allocations.
     // Positions range over -1 <= oldPos < oldLen and -1 <= newPos < newLen, so the edit graph has
     // the oldLen + newLen + 1 diagonals -newLen..oldLen, and the loop below never leaves them: a
     // path that reaches an edge of the graph stops the exploration beyond it (see
@@ -208,8 +260,8 @@ export default class Diff<
     // every lookup in the loop a slow dictionary access; the offset keeps every index within
     // [0, oldLen + newLen + 2].
     const offset = newLen + 1;
-    const bestPath: Path[] = new Array(oldLen + newLen + 3);
-    bestPath[offset] = initialPath;
+    const bestPath = new Int32Array(oldLen + newLen + 3).fill(NO_PATH);
+    bestPath[offset] = seedOldPos;
 
     // Once we hit the right edge of the edit graph on some diagonal k, we can
     // definitely reach the end of the edit graph in no more than k edits, so
@@ -233,10 +285,10 @@ export default class Diff<
     // The seed path may already sit on an edge of the graph (one text empty, or a prefix of the
     // other). Apply the same rule as the loop below; otherwise the first iteration would read one
     // slot before the start of bestPath when the new text is empty.
-    if (initialPath.oldPos + 1 >= oldLen) {
+    if (seedOldPos + 1 >= oldLen) {
       maxDiagonalToConsider = -1;
     }
-    if (newPos + 1 >= newLen) {
+    if (seedOldPos + 1 >= newLen) {
       minDiagonalToConsider = 1;
     }
 
@@ -244,46 +296,44 @@ export default class Diff<
     const execEditLength = () => {
       // k here represents the number of a diagonal in the edit graph
       // (The variable name k is chosen to match the Myers diff paper)
-      for (
-        let k = Math.max(minDiagonalToConsider, -editLength);
-        k <= Math.min(maxDiagonalToConsider, editLength);
-        k += 2
-      ) {
-        let basePath;
-        const removePath = bestPath[offset + k - 1],
-              addPath = bestPath[offset + k + 1];
-        if (removePath) {
-          // No one else is going to attempt to use this value, clear it
-          // @ts-expect-error - perf optimisation. This type-violating value will never be read.
-          bestPath[offset + k - 1] = undefined;
-        }
+      const minK = Math.max(minDiagonalToConsider, -editLength),
+            maxK = Math.min(maxDiagonalToConsider, editLength);
+      moves.addRow(minK, maxK);
 
-        const canAdd = addPath && addPath.oldPos - k < newLen;
-        const canRemove = removePath && removePath.oldPos + 1 < oldLen;
+      for (let k = minK; k <= Math.min(maxDiagonalToConsider, editLength); k += 2) {
+        const removeOldPos = bestPath[offset + k - 1],
+              addOldPos = bestPath[offset + k + 1];
+        // No one else is going to attempt to use this value, clear it
+        bestPath[offset + k - 1] = NO_PATH;
+
+        const canAdd = addOldPos !== NO_PATH && addOldPos - k < newLen;
+        const canRemove = removeOldPos !== NO_PATH && removeOldPos + 1 < oldLen;
         if (!canAdd && !canRemove) {
           // If this path is a terminal then prune
-          // @ts-expect-error - perf optimisation. This type-violating value will never be read.
-          bestPath[offset + k] = undefined;
+          bestPath[offset + k] = NO_PATH;
           continue;
         }
 
         // Select the diagonal that we want to branch from. We select the prior
         // path whose position in the old string is the farthest from the origin
         // and does not pass the bounds of the diff graph
-        if (!canRemove || (canAdd && removePath.oldPos < addPath.oldPos)) {
-          basePath = this.addToPath(addPath, true, false, 0, options);
+        let oldPos;
+        if (!canRemove || (canAdd && removeOldPos < addOldPos)) {
+          oldPos = addOldPos;
         } else {
-          basePath = this.addToPath(removePath, false, true, 1, options);
+          oldPos = removeOldPos + 1;
+          moves.setDeletion(k);
         }
 
-        newPos = this.extractCommon(basePath, newNormalized, oldNormalized, k, options);
+        oldPos = skipCommon(oldPos, k);
+        const newPos = oldPos - k;
 
-        if (basePath.oldPos + 1 >= oldLen && newPos + 1 >= newLen) {
+        if (oldPos + 1 >= oldLen && newPos + 1 >= newLen) {
           // If we have hit the end of both strings, then we are done
-          return done(basePath.lastComponent) || true;
+          return done(this.buildComponents(moves, k, replayCommon, options)) || true;
         } else {
-          bestPath[offset + k] = basePath;
-          if (basePath.oldPos + 1 >= oldLen) {
+          bestPath[offset + k] = oldPos;
+          if (oldPos + 1 >= oldLen) {
             maxDiagonalToConsider = Math.min(maxDiagonalToConsider, k - 1);
           }
           if (newPos + 1 >= newLen) {
@@ -321,55 +371,48 @@ export default class Diff<
     }
   }
 
-  private addToPath(
-    path: Path,
-    added: boolean,
-    removed: boolean,
-    oldPosInc: number,
-    options: AllDiffOptions
-  ): Path {
-    const last = path.lastComponent;
-    if (last && !options.oneChangePerToken && last.added === added && last.removed === removed) {
-      return {
-        oldPos: path.oldPos + oldPosInc,
-        lastComponent: {count: last.count + 1, added: added, removed: removed, previousComponent: last.previousComponent }
-      };
-    } else {
-      return {
-        oldPos: path.oldPos + oldPosInc,
-        lastComponent: {count: 1, added: added, removed: removed, previousComponent: last }
-      };
-    }
-  }
-
-  private extractCommon(
-    basePath: Path,
-    newTokens: TokenT[],
-    oldTokens: TokenT[],
+  /**
+   * Reconstructs the path that ends on diagonal k in the last row of `moves`, in output order. The
+   * moves are read back to front; then the path is walked from the start. `replayCommon` returns
+   * where the match (if any) that started at the given oldPos and diagonal ended.
+   */
+  private buildComponents(
+    moves: MoveLog,
     k: number,
+    replayCommon: (oldPos: number, k: number) => number,
     options: AllDiffOptions
-  ): number {
-    const newLen = newTokens.length,
-          oldLen = oldTokens.length;
-    let oldPos = basePath.oldPos,
-        newPos = oldPos - k,
-        commonCount = 0;
+  ): DraftChangeObject[] {
+    const deletions: boolean[] = new Array(moves.rowCount);
+    for (let row = moves.rowCount - 1; row >= 0; row--) {
+      deletions[row] = moves.isDeletion(row, k);
+      k += deletions[row] ? -1 : 1;
+    }
 
-    while (newPos + 1 < newLen && oldPos + 1 < oldLen && this.equals(oldTokens[oldPos + 1], newTokens[newPos + 1], options)) {
-      newPos++;
-      oldPos++;
-      commonCount++;
+    const components: DraftChangeObject[] = [];
+    function emit(count: number, added: boolean, removed: boolean) {
+      const last = components[components.length - 1];
       if (options.oneChangePerToken) {
-        basePath.lastComponent = {count: 1, previousComponent: basePath.lastComponent, added: false, removed: false};
+        for (let i = 0; i < count; i++) {
+          components.push({count: 1, added, removed});
+        }
+      } else if (last && last.added === added && last.removed === removed) {
+        last.count += count;
+      } else if (count) {
+        components.push({count, added, removed});
       }
     }
 
-    if (commonCount && !options.oneChangePerToken) {
-      basePath.lastComponent = {count: commonCount, previousComponent: basePath.lastComponent, added: false, removed: false};
+    // k is now 0, the diagonal that every path starts on.
+    let oldPos = replayCommon(-1, k);
+    emit(oldPos + 1, false, false);
+    for (const deletion of deletions) {
+      emit(1, !deletion, deletion);
+      k += deletion ? 1 : -1;
+      const start = oldPos + (deletion ? 1 : 0);
+      oldPos = replayCommon(start, k);
+      emit(oldPos - start, false, false);
     }
-
-    basePath.oldPos = oldPos;
-    return newPos;
+    return components;
   }
 
   // Receives tokens that have already been through normalizeToken().

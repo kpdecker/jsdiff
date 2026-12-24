@@ -246,6 +246,53 @@ describe('diff/array', function() {
         }
       );
     });
+    it('should compare each pair of items at most once and rely on the first answer', function() {
+      // This comparator only lets each item match once, so asking it again gives another answer.
+      const matched = new Set();
+      let calls = 0;
+      function comparator(left, right) {
+        calls++;
+        if (left !== right || matched.has(left)) {
+          return false;
+        }
+        matched.add(left);
+        return true;
+      }
+      expect(diffArrays([1, 2], [1, 2, 3], {comparator})).to.deep.equals([
+          {count: 2, value: [1, 2], removed: false, added: false},
+          {count: 1, value: [3], removed: false, added: true}
+      ]);
+      expect(calls).to.equal(2);
+    });
+    it('should find a minimal diff between long arrays with few items in common', function() {
+      // Deterministic pseudo-random arrays, so that the shortest edit script is hundreds of edits
+      let seed = 1;
+      function randomArray(length) {
+        return Array.from({length}, () => {
+          seed = seed * 48271 % 2147483647;
+          return seed % 50;
+        });
+      }
+      const oldArr = randomArray(700), newArr = randomArray(800);
+
+      // Length of the longest common subsequence, by dynamic programming
+      let row = new Array(newArr.length + 1).fill(0);
+      for (const oldItem of oldArr) {
+        const nextRow = [0];
+        newArr.forEach((newItem, i) => {
+          nextRow.push(oldItem === newItem ? row[i] + 1 : Math.max(row[i + 1], nextRow[i]));
+        });
+        row = nextRow;
+      }
+
+      for (const options of [{}, {comparator: (left, right) => left === right}]) {
+        const diffResult = diffArrays(oldArr, newArr, options);
+        const kept = diffResult.filter(change => !change.added && !change.removed);
+        expect(diffResult.filter(change => !change.added).flatMap(change => change.value)).to.deep.equal(oldArr);
+        expect(diffResult.filter(change => !change.removed).flatMap(change => change.value)).to.deep.equal(newArr);
+        expect(kept.reduce((sum, change) => sum + change.count, 0)).to.equal(row[newArr.length]);
+      }
+    });
     it('should terminate early if execution time exceeds `timeout` ms', function() {
       // To test this, we also pass a comparator that hot sleeps as a way to
       // artificially slow down execution so we reach the timeout.
