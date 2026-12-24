@@ -1378,6 +1378,21 @@ describe('patch/apply', function() {
       );
     });
 
+    describe('when an earlier hunk consumes extra source lines', function() {
+      const patch = '@@ -1,2 +0,0 @@\n-start\n-item\n'
+        + '@@ -4 +2 @@\n-item\n+second\n';
+
+      it('should reject a later hunk that only matches an already consumed line', function() {
+        expect(applyPatch('start\nextra1\nextra2\nitem\ngap\n', patch, {fuzzFactor: 2}))
+          .to.equal(false);
+      });
+
+      it('should find a later match beyond the consumed lines', function() {
+        expect(applyPatch('start\nextra1\nextra2\nextra3\nitem\ngap\nitem\n', patch, {fuzzFactor: 3}))
+          .to.equal('extra1\nextra2\nextra3\ngap\nsecond\n');
+      });
+    });
+
     it('skips nonexistent search positions when the old file was much longer', function() {
       const prefix = 'prefix\n'.repeat(1000);
       const patch = createPatch('f', prefix + 'old\n', prefix + 'new\n', undefined, undefined, {context: 0});
