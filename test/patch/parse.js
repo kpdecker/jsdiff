@@ -1310,6 +1310,31 @@ new mode 100755`))
         }]);
     });
 
+    it('should not include a CR in filenames taken from a `diff --git` line with a CRLF ending', function() {
+      expect(parsePatch(
+        'diff --git a/script.sh b/script.sh\r\n'
+        + 'old mode 100644\r\n'
+        + 'new mode 100755\r\n'
+        + 'diff --git a/file with spaces "b/file\\twith\\ttabs"\r\n'
+        + 'old mode 100644\r\n'
+        + 'new mode 100755\r\n'))
+        .to.eql([{
+          oldFileName: 'a/script.sh',
+          newFileName: 'b/script.sh',
+          isGit: true,
+          oldMode: '100644',
+          newMode: '100755',
+          hunks: []
+        }, {
+          oldFileName: 'a/file with spaces',
+          newFileName: 'b/file\twith\ttabs',
+          isGit: true,
+          oldMode: '100644',
+          newMode: '100755',
+          hunks: []
+        }]);
+    });
+
     it('should parse a `diff --git` binary file change', function() {
       expect(parsePatch(
 `diff --git a/image.png b/image.png
