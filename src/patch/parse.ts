@@ -482,7 +482,8 @@ export function parsePatch(uniDiff: string): StructuredPatch[] {
     }
 
     let addCount = 0,
-        removeCount = 0;
+        removeCount = 0,
+        hasChange = false;
     for (
       ;
       i < diffstr.length && (removeCount < hunk.oldLines || addCount < hunk.newLines || diffstr[i]?.startsWith('\\'));
@@ -495,8 +496,10 @@ export function parsePatch(uniDiff: string): StructuredPatch[] {
 
         if (operation === '+') {
           addCount++;
+          hasChange = true;
         } else if (operation === '-') {
           removeCount++;
+          hasChange = true;
         } else if (operation === ' ') {
           addCount++;
           removeCount++;
@@ -539,6 +542,10 @@ export function parsePatch(uniDiff: string): StructuredPatch[] {
         + ' has more lines than expected (expected '
         + hunk.oldLines + ' old lines and ' + hunk.newLines + ' new lines)'
       );
+    }
+
+    if (!hasChange) {
+      throw new Error(`Hunk at line ${chunkHeaderIndex + 1} contains no changes`);
     }
 
     return hunk;

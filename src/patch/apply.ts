@@ -113,6 +113,12 @@ function applyStructuredPatch(
     return source;
   }
 
+  for (const hunk of hunks) {
+    if (!hunk.lines.some(line => line[0] === '+' || line[0] === '-')) {
+      throw new Error('Patch hunk contains no changes');
+    }
+  }
+
   let prevLine = '',
     newNoNlAtEof = false,
     oldNoNlAtEof = false;
