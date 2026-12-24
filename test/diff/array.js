@@ -14,6 +14,19 @@ describe('diff/array', function() {
           {count: 1, value: [b], removed: false, added: true}
       ]);
     });
+    it('preserves the alignment when both inputs use the same values but have no common prefix', function() {
+      expect(diffArrays([0, 1, 2, 0], [2, 0, 1, 2, 0])).to.eql([
+        {value: [2], count: 1, added: true, removed: false},
+        {value: [0, 1, 2, 0], count: 4, added: false, removed: false}
+      ]);
+      expect(diffArrays([1, 2, 3], [3, 1, 2], {maxEditLength: 1})).to.be.undefined;
+      expect(diffArrays([1, 2, 3], [3, 1, 2])).to.eql([
+        {value: [3], count: 1, added: true, removed: false},
+        {value: [1, 2], count: 2, added: false, removed: false},
+        {value: [3], count: 1, added: false, removed: true}
+      ]);
+    });
+
     it('should diff falsey values', function() {
       const a = false;
       const b = 0;
