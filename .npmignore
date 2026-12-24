@@ -1,4 +1,5 @@
 .eslint.config.mjs
+.github
 .gitignore
 .npmignore
 .pnp.*
