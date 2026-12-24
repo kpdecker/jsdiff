@@ -1557,6 +1557,31 @@ new mode 100755`))
         }]);
     });
 
+    it('should keep leading and trailing spaces in filenames that are followed by a tab', function() {
+      // Git doesn't quote these filenames; it ends the header with a tab instead.
+      const [trailing, leading] = parsePatch(
+        'diff --git a/notes  b/notes \n' +
+        'index 587be6b..975fbec 100644\n' +
+        '--- a/notes \t\n' +
+        '+++ b/notes \t\n' +
+        '@@ -1 +1 @@\n' +
+        '-x\n' +
+        '+y\n' +
+        'diff --git  notes  notes\n' +
+        'index 587be6b..975fbec 100644\n' +
+        '---  notes\t\n' +
+        '+++  notes\t\n' +
+        '@@ -1 +1 @@\n' +
+        '-x\n' +
+        '+y\n'
+      );
+      expect(trailing.oldFileName).to.equal('a/notes ');
+      expect(trailing.newFileName).to.equal('b/notes ');
+      expect(trailing.oldHeader).to.equal('');
+      expect(leading.oldFileName).to.equal(' notes');
+      expect(leading.newFileName).to.equal(' notes');
+    });
+
     it('should parse `diff --git` rename with unquoted filenames containing spaces', function() {
       // Typical, easy case where the `diff --git` line is unambiguous.
       // See a later test for the pathological case.

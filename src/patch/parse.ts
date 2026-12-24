@@ -436,9 +436,11 @@ export function parsePatch(uniDiff: string): StructuredPatch[] {
     const fileHeaderMatch = (/^(---|\+\+\+)\s+/).exec(diffstr[i]);
     if (fileHeaderMatch) {
       const prefix = fileHeaderMatch[1],
-            data = diffstr[i].substring(3).trim().split('\t', 2),
+            data = diffstr[i].substring(4).split('\t', 2),
             header = (data[1] || '').trim();
-      let fileName = data[0];
+      // If there's a tab, the filename is everything before it, including any
+      // leading or trailing spaces.
+      let fileName = data.length > 1 ? data[0] : data[0].trim();
       if (fileName.startsWith('"')) {
         fileName = unquoteIfQuoted(fileName);
       } else {
