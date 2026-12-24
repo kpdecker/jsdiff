@@ -33,6 +33,29 @@ describe('diff/array', function() {
       ]);
     });
 
+    it('handles additions and removals after a common prefix', function() {
+      const prefix = [1, 2];
+      const longer = [1, 2, 3, 4, 3];
+      const unchanged = {count: 2, value: prefix, removed: false, added: false};
+      const tail = {count: 3, value: [3, 4, 3]};
+      expect(diffArrays(prefix, longer)).to.eql([
+        unchanged,
+        {...tail, removed: false, added: true}
+      ]);
+      expect(diffArrays(longer, prefix)).to.eql([
+        unchanged,
+        {...tail, removed: true, added: false}
+      ]);
+      expect(diffArrays(prefix, longer, {maxEditLength: 2})).to.be.undefined;
+      expect(diffArrays(longer, prefix, {maxEditLength: 2})).to.be.undefined;
+      expect(diffArrays(prefix, longer, {maxEditLength: 3})).to.eql(
+        diffArrays(prefix, longer)
+      );
+      expect(diffArrays(longer, prefix, {maxEditLength: 3})).to.eql(
+        diffArrays(longer, prefix)
+      );
+    });
+
     describe('default equality semantics', function() {
       // These semantics exist simply because they are what `===` does and we use `===`. There is
       // no profound reason a priori that this should be our notion of equality; it is just the
