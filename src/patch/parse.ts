@@ -491,7 +491,11 @@ export function parsePatch(uniDiff: string): StructuredPatch[] {
       const isBlankContextLine = diffstr[i] === '' || (isWindowsPatch && diffstr[i] === '\r');
       const operation = isBlankContextLine ? ' ' : diffstr[i][0];
       if (operation === '+' || operation === '-' || operation === ' ' || operation === '\\') {
-        hunk.lines.push(diffstr[i]);
+        // The line before a "\ No newline at end of file" marker has no line ending in the file being
+        // patched, so in a patch that uses Windows line endings throughout, the '\r' on it (and on the
+        // marker) is just the patch's own line ending and not part of the line's content.
+        const isUnterminatedLine = operation === '\\' || diffstr[i + 1]?.startsWith('\\');
+        hunk.lines.push(isWindowsPatch && isUnterminatedLine ? diffstr[i].slice(0, -1) : diffstr[i]);
 
         if (operation === '+') {
           addCount++;

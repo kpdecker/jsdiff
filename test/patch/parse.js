@@ -1130,6 +1130,26 @@ line3
       expect(() => {parsePatch(patchStr);}).to['throw']('Hunk at line 3 contained invalid line \r');
     });
 
+    it('should not treat the \\r before a no-newline marker as content in a patch with Windows line endings', () => {
+      const patchStr =
+        '--- test\r\n'
+        + '+++ test\r\n'
+        + '@@ -1,2 +1,2 @@\r\n'
+        + ' line1\r\n'
+        + '-line2\r\n'
+        + '\\ No newline at end of file\r\n'
+        + '+line2b\r\n'
+        + '\\ No newline at end of file\r\n';
+
+      expect(parsePatch(patchStr)[0].hunks[0].lines).to.deep.equal([
+        ' line1\r',
+        '-line2',
+        '\\ No newline at end of file',
+        '+line2b',
+        '\\ No newline at end of file'
+      ]);
+    });
+
     it('should emit a useful error message if the final hunk of the patch file ends prematurely', () => {
       const patchStr = `Index: test
 ===================================================================

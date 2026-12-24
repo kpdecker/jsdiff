@@ -1767,6 +1767,35 @@ describe('patch/apply', function() {
       expect(applyPatch('foo\n\nbar\n', diffFile)).to.equal('foo\n\nbaz\n');
     });
 
+    it('should apply a Windows patch to a file with no newline at EOF', () => {
+      const diffFile =
+        '--- testFileName\r\n'
+        + '+++ testFileName\r\n'
+        + '@@ -1,2 +1,2 @@\r\n'
+        + ' foo\r\n'
+        + '-bar\r\n'
+        + '\\ No newline at end of file\r\n'
+        + '+baz\r\n'
+        + '\\ No newline at end of file\r\n';
+
+      expect(applyPatch('foo\nbar', diffFile)).to.equal('foo\nbaz');
+      expect(applyPatch('foo\r\nbar', diffFile)).to.equal('foo\r\nbaz');
+    });
+
+    it('should not add a \\r at EOF when a Windows patch removes the final newline', () => {
+      const diffFile =
+        '--- testFileName\r\n'
+        + '+++ testFileName\r\n'
+        + '@@ -1,2 +1,2 @@\r\n'
+        + ' foo\r\n'
+        + '-bar\r\n'
+        + '+bar\r\n'
+        + '\\ No newline at end of file\r\n';
+
+      expect(applyPatch('foo\nbar\n', diffFile)).to.equal('foo\nbar');
+      expect(applyPatch('foo\r\nbar\r\n', diffFile)).to.equal('foo\r\nbar');
+    });
+
     it('should leave line endings in the patch alone if the target file has mixed file endings, even if this means the patch does not apply', () => {
       const oldFile1 = 'foo\r\nbar\nbaz\nqux\n';
       const oldFile2 = 'foo\nbar\r\nbaz\r\nqux\n';
