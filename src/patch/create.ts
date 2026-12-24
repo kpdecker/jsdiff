@@ -76,6 +76,21 @@ function quoteFileNameIfNeeded(s: string): string {
   return result;
 }
 
+/**
+ * Formats what follows the `---` or `+++` in a file header.
+ *
+ * `patch` takes an unquoted filename to end at its first space, unless there is
+ * a tab after it. So if there is no header to put after the tab, a filename
+ * containing a space still needs the tab. Git does the same.
+ */
+function formatFileNameAndHeader(fileName: string, header: string | undefined): string {
+  const quoted = quoteFileNameIfNeeded(fileName);
+  if (header) {
+    return quoted + '\t' + header;
+  }
+  return quoted === fileName && fileName.includes(' ') ? quoted + '\t' : quoted;
+}
+
 type StructuredPatchCallbackAbortable = (patch: StructuredPatch | undefined) => void;
 type StructuredPatchCallbackNonabortable = (patch: StructuredPatch) => void;
 
@@ -429,8 +444,8 @@ export function formatPatch(patch: StructuredPatch | StructuredPatch[], headerOp
   const hasHunks = patch.hunks.length > 0;
   if (headerOptions.includeFileHeaders && patch.oldFileName !== undefined && patch.newFileName !== undefined
       && (!patch.isGit || hasHunks)) {
-    ret.push('--- ' + quoteFileNameIfNeeded(patch.oldFileName) + (patch.oldHeader ? '\t' + patch.oldHeader : ''));
-    ret.push('+++ ' + quoteFileNameIfNeeded(patch.newFileName) + (patch.newHeader ? '\t' + patch.newHeader : ''));
+    ret.push('--- ' + formatFileNameAndHeader(patch.oldFileName, patch.oldHeader));
+    ret.push('+++ ' + formatFileNameAndHeader(patch.newFileName, patch.newHeader));
   }
 
   for (let i = 0; i < patch.hunks.length; i++) {
