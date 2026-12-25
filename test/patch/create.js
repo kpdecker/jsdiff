@@ -898,6 +898,24 @@ describe('patch/create', function() {
   });
 
   describe('#structuredPatch', function() {
+    it('should reject a context that is not a non-negative integer or Infinity', function() {
+      for (const context of [-2, -1, -0.5, 0.5, 1.5, NaN, -Infinity]) {
+        // eslint-disable-next-line dot-notation
+        expect(() => structuredPatch('oldfile', 'newfile', 'a\nb\nc\n', 'a\nB\nc\n', undefined, undefined, {context})).to.throw('context must be a non-negative integer or Infinity');
+        // eslint-disable-next-line dot-notation
+        expect(() => createPatch('test', 'a\nb\nc\n', 'a\nB\nc\n', undefined, undefined, {context})).to.throw('context must be a non-negative integer or Infinity');
+      }
+    });
+
+    it('should accept a context of 0 or Infinity', function() {
+      expect(structuredPatch(
+        'oldfile', 'newfile', 'a\nb\nc\n', 'a\nB\nc\n', undefined, undefined, {context: 0}
+      ).hunks[0].lines).to.eql(['-b', '+B']);
+      expect(structuredPatch(
+        'oldfile', 'newfile', 'a\nb\nc\n', 'a\nB\nc\n', undefined, undefined, {context: Infinity}
+      ).hunks[0].lines).to.eql([' a', '-b', '+B', ' c']);
+    });
+
     it('should handle files with the last line changed', function() {
       const res = structuredPatch(
         'oldfile', 'newfile',
