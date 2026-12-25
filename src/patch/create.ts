@@ -214,6 +214,10 @@ export function structuredPatch(
 
   const {context = 4} = optionsObj;
 
+  if (context !== Infinity && (!Number.isInteger(context) || context < 0)) {
+    throw new Error('context must be a non-negative integer or Infinity');
+  }
+
   // @ts-expect-error (runtime check for something that is correctly a static type error)
   if (optionsObj.newlineIsToken) {
     throw new Error('newlineIsToken may not be used with patch-generation functions, only with diffing functions');
