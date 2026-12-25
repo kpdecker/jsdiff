@@ -1574,6 +1574,25 @@ rename to another file with spaces.txt`))
         }]);
     });
 
+    it('should preserve Unicode line and paragraph separators in Git rename and copy paths', function() {
+      const from = 'notes\u2028draft.md';
+      const to = 'notes\u2029final.md';
+      for (const kind of ['rename', 'copy']) {
+        const lines = [
+          'diff --git a/' + from + ' b/' + to,
+          'similarity index 100%',
+          kind + ' from ' + from,
+          kind + ' to ' + to,
+          ''
+        ];
+        for (const eol of ['\n', '\r\n']) {
+          const [file] = parsePatch(lines.join(eol));
+          expect(file.oldFileName).to.equal('a/' + from);
+          expect(file.newFileName).to.equal('b/' + to);
+        }
+      }
+    });
+
     it('should handle `diff --git` with a filename containing " b/"', function() {
       // The filename literally contains " b/" which is also the separator
       // between the old and new paths. Since old === new, the parser can
