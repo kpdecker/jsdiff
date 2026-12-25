@@ -135,24 +135,26 @@ export function parsePatch(uniDiff: string): StructuredPatch[] {
           // Git C-style quotes filenames containing special characters
           // (tabs, newlines, backslashes, double quotes), so we must
           // unquote them when present.
-          const renameFromMatch = (/^rename from (.*)/).exec(extLine);
+          // With core.quotePath=false, Git can emit literal U+2028 and
+          // U+2029. Match those too, but leave out the CR in a CRLF.
+          const renameFromMatch = (/^rename from ([^\r\n]*)/).exec(extLine);
           if (renameFromMatch) {
             index.oldFileName = 'a/' + unquoteIfQuoted(renameFromMatch[1]);
             index.isRename = true;
           }
-          const renameToMatch = (/^rename to (.*)/).exec(extLine);
+          const renameToMatch = (/^rename to ([^\r\n]*)/).exec(extLine);
           if (renameToMatch) {
             index.newFileName = 'b/' + unquoteIfQuoted(renameToMatch[1]);
             index.isRename = true;
           }
 
           // Parse copy from / copy to lines similarly
-          const copyFromMatch = (/^copy from (.*)/).exec(extLine);
+          const copyFromMatch = (/^copy from ([^\r\n]*)/).exec(extLine);
           if (copyFromMatch) {
             index.oldFileName = 'a/' + unquoteIfQuoted(copyFromMatch[1]);
             index.isCopy = true;
           }
-          const copyToMatch = (/^copy to (.*)/).exec(extLine);
+          const copyToMatch = (/^copy to ([^\r\n]*)/).exec(extLine);
           if (copyToMatch) {
             index.newFileName = 'b/' + unquoteIfQuoted(copyToMatch[1]);
             index.isCopy = true;
