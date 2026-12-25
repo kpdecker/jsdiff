@@ -50,7 +50,7 @@ export function parsePatch(uniDiff: string): StructuredPatch[] {
 
   // Matches `--- ...` and `+++ ...` file header lines.
   function isFileHeader(line: string): boolean {
-    return (/^(---|\+\+\+)\s/).test(line);
+    return (/^(---|\+\+\+)[^\S\r]/).test(line);
   }
 
   // Matches `@@ ...` hunk header lines.
@@ -62,7 +62,7 @@ export function parsePatch(uniDiff: string): StructuredPatch[] {
   // hunk of each patch email, before the email's signature (by default, the
   // Git version number).
   function isEmailSignatureSeparator(line: string): boolean {
-    return line === '-- ';
+    return line === '-- ' || line === '-- \r';
   }
 
   function parseIndex() {
@@ -433,7 +433,7 @@ export function parsePatch(uniDiff: string): StructuredPatch[] {
   // Parses the --- and +++ headers, if none are found, no lines
   // are consumed.
   function parseFileHeader(index: Partial<StructuredPatch>) {
-    const fileHeaderMatch = (/^(---|\+\+\+)\s+/).exec(diffstr[i]);
+    const fileHeaderMatch = (/^(---|\+\+\+)[^\S\r]+/).exec(diffstr[i]);
     if (fileHeaderMatch) {
       const prefix = fileHeaderMatch[1],
             data = diffstr[i].substring(3).trim().split('\t', 2),

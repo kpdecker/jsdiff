@@ -532,6 +532,37 @@ More garbage here`))
         }]);
     });
 
+    it('should parse a Git patch email with CRLF separators', function() {
+      const patch = [
+        'Subject: [PATCH] change',
+        '',
+        '---',
+        ' file.txt | 2 +-',
+        ' 1 file changed, 1 insertion(+), 1 deletion(-)',
+        '',
+        'diff --git a/file.txt b/file.txt',
+        '--- a/file.txt',
+        '+++ b/file.txt',
+        '@@ -1 +1 @@',
+        '-a',
+        '+b',
+        '-- ',
+        '2.56.1',
+        ''
+      ].join('\r\n');
+      expect(parsePatch(patch)).to.eql([{
+        isGit: true,
+        oldFileName: 'a/file.txt',
+        oldHeader: '',
+        newFileName: 'b/file.txt',
+        newHeader: '',
+        hunks: [{
+          oldStart: 1, oldLines: 1, newStart: 1, newLines: 1,
+          lines: ['-a\r', '+b\r']
+        }]
+      }]);
+    });
+
     it('should parse a multi-email `git format-patch --stdout` series', function() {
       // The second email deletes a line consisting of `- `, which appears in
       // the hunk as `-- `; inside the hunk's line counts, that is still a
