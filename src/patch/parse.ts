@@ -1,5 +1,7 @@
 import type { StructuredPatch } from '../types.js';
 
+const hunkHeaderRegex = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
+
 /**
  * Parses a unified diff format patch into a structured patch object.
  *
@@ -53,9 +55,9 @@ export function parsePatch(uniDiff: string): StructuredPatch[] {
     return (/^(---|\+\+\+)\s/).test(line);
   }
 
-  // Matches `@@ ...` hunk header lines.
+  // Matches valid `@@ -oldStart[,oldLines] +newStart[,newLines] @@` hunk header lines.
   function isHunkHeader(line: string): boolean {
-    return (/^@@\s/).test(line);
+    return hunkHeaderRegex.test(line);
   }
 
   // Matches the `-- ` line that `git format-patch` writes after the last
@@ -461,7 +463,7 @@ export function parsePatch(uniDiff: string): StructuredPatch[] {
   function parseHunk() {
     const chunkHeaderIndex = i,
         chunkHeaderLine = diffstr[i++],
-        chunkHeader = chunkHeaderLine.split(/@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/);
+        chunkHeader = hunkHeaderRegex.exec(chunkHeaderLine)!;
 
     const hunk = {
       oldStart: +chunkHeader[1],

@@ -1977,6 +1977,37 @@ describe('patch/apply', function() {
         );
       }).to['throw']('fuzzFactor must be a non-negative integer');
     });
+
+    it('should not truncate the file or fail when commentary contains lines starting with "@@"', function() {
+      const source = 'line1\nline2\nline3\nline4\n';
+      const patchWithTrailingProse =
+        '--- file.txt\n'
+        + '+++ file.txt\n'
+        + '@@ -1,2 +1,2 @@\n'
+        + '-line1\n'
+        + '+LINE1\n'
+        + ' line2\n'
+        + '\n'
+        + '@@ see also commit abc123\n';
+
+      expect(applyPatch(source, patchWithTrailingProse)).to.equal('LINE1\nline2\nline3\nline4\n');
+
+      const emailPatch =
+        'From: A U Thor <author@example.com>\n'
+        + 'Subject: [PATCH] Fix @@ handling\n'
+        + '\n'
+        + '@@ lines in commit message should be ignored\n'
+        + '\n'
+        + 'diff --git a/file.txt b/file.txt\n'
+        + '--- a/file.txt\n'
+        + '+++ b/file.txt\n'
+        + '@@ -1,2 +1,2 @@\n'
+        + '-line1\n'
+        + '+LINE1\n'
+        + ' line2\n';
+
+      expect(applyPatch(source, emailPatch)).to.equal('LINE1\nline2\nline3\nline4\n');
+    });
   });
 
   describe('#applyPatches', function() {

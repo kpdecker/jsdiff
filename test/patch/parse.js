@@ -1775,5 +1775,91 @@ new mode 100755`))
           }]);
       });
     });
+
+    it('should ignore non-hunk lines starting with "@@" in leading, inter-hunk, and trailing commentary', function() {
+      const emailPatch =
+        'From: A U Thor <author@example.com>\n'
+        + 'Subject: [PATCH] Fix @@ handling\n'
+        + '\n'
+        + '@@ lines in prose should not start a hunk\n'
+        + '@@ example: @@ -1,1 +1,1 @@\n'
+        + '\n'
+        + 'diff --git a/file.txt b/file.txt\n'
+        + '--- a/file.txt\n'
+        + '+++ b/file.txt\n'
+        + '@@ -1,2 +1,2 @@\n'
+        + '-line1\n'
+        + '+LINE1\n'
+        + ' line2\n'
+        + '@@ note between hunks\n'
+        + '@@ -10,2 +10,2 @@\n'
+        + ' line10\n'
+        + '-line11\n'
+        + '+LINE11\n'
+        + '\n'
+        + '@@ trailing note\n';
+
+      expect(parsePatch(emailPatch)).to.eql([{
+        isGit: true,
+        oldFileName: 'a/file.txt',
+        oldHeader: '',
+        newFileName: 'b/file.txt',
+        newHeader: '',
+        hunks: [
+          {
+            oldStart: 1, oldLines: 2,
+            newStart: 1, newLines: 2,
+            lines: ['-line1', '+LINE1', ' line2']
+          },
+          {
+            oldStart: 10, oldLines: 2,
+            newStart: 10, newLines: 2,
+            lines: [' line10', '-line11', '+LINE11']
+          }
+        ]
+      }]);
+
+      const crlfTrailingAtAt =
+        '--- a/file.txt\r\n'
+        + '+++ b/file.txt\r\n'
+        + '@@ -1,1 +1,1 @@\r\n'
+        + '-line1\r\n'
+        + '+LINE1\r\n'
+        + '@@\r\n';
+
+      expect(parsePatch(crlfTrailingAtAt)).to.eql([{
+        oldFileName: 'a/file.txt',
+        oldHeader: '',
+        newFileName: 'b/file.txt',
+        newHeader: '',
+        hunks: [{
+          oldStart: 1, oldLines: 1,
+          newStart: 1, newLines: 1,
+          lines: ['-line1\r', '+LINE1\r']
+        }]
+      }]);
+    });
+
+    it('should parse valid hunk headers whose section heading contains another "@@ ... @@"', function() {
+      const patch =
+        '--- a/file.js\n'
+        + '+++ b/file.js\n'
+        + '@@ -1,2 +1,2 @@ describe("@@ -99,9 +99,9 @@", () => {\n'
+        + '-old\n'
+        + '+new\n'
+        + ' ctx\n';
+
+      expect(parsePatch(patch)).to.eql([{
+        oldFileName: 'a/file.js',
+        oldHeader: '',
+        newFileName: 'b/file.js',
+        newHeader: '',
+        hunks: [{
+          oldStart: 1, oldLines: 2,
+          newStart: 1, newLines: 2,
+          lines: ['-old', '+new', ' ctx']
+        }]
+      }]);
+    });
   });
 });
