@@ -1,5 +1,9 @@
 # Release Notes
 
+## 10.0.2 (prerelease)
+
+- [#789](https://github.com/kpdecker/jsdiff/pull/789) **`applyPatch` is faster when a hunk does not fit.** It no longer stores memo keys that it does not read.
+
 ## 10.0.1
 
 Just 10.0.0 without the big .yarn folder that I included in the 10.0.0 release by mistake. Sorry!

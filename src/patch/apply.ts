@@ -361,7 +361,10 @@ function applyStructuredPatch(
       fitStart = Math.min(fitStart, lines.length - hunk.oldLines);
 
       for (toPos of distanceIterator(fitStart, minLine, maxLine)) {
-        hunkResult = applyHunk(hunk.lines, toPos, maxErrors);
+        // With no errors allowed, _applyHunk never recurses, so there is nothing to memoise.
+        hunkResult = maxErrors
+          ? applyHunk(hunk.lines, toPos, maxErrors)
+          : _applyHunk(hunk.lines, toPos, 0, 0, true, [], 0);
         if (hunkResult) {
           break;
         }
