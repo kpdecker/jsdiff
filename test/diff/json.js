@@ -713,6 +713,25 @@ describe('diff/json', function() {
         }
       });
 
+      it('uses the same String and Number conversions as JSON.stringify', function() {
+        const label = Object('raw');
+        label.toString = () => 'display';
+        const quantity = Object(1);
+        quantity.valueOf = () => 2;
+        const input = [label, quantity];
+
+        expect(diffJson(input, ['display', 2])).to.eql([
+          { count: 4, value: JSON.stringify(input, null, '  '), added: false, removed: false }
+        ]);
+      });
+
+      it('propagates errors thrown while converting a boxed number', function() {
+        const quantity = Object(1);
+        const error = new Error('Conversion failed');
+        quantity.valueOf = () => { throw error; };
+        expect(() => diffJson([quantity], [1])).to['throw'](error);
+      });
+
       it('unboxes replacer-returned Number/Boolean objects (and does not call their toJSON)', function() {
         const cases = [
           {
