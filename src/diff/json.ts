@@ -226,9 +226,11 @@ function unboxJsonPrimitiveWrapper(value: any): any {
   try {
     switch (objectTag) {
       case '[object String]':
-        return String.prototype.valueOf.call(value);
+        String.prototype.valueOf.call(value);
+        break;
       case '[object Number]':
-        return Number.prototype.valueOf.call(value);
+        Number.prototype.valueOf.call(value);
+        break;
       case '[object Boolean]':
         return Boolean.prototype.valueOf.call(value);
       case '[object BigInt]':
@@ -242,4 +244,9 @@ function unboxJsonPrimitiveWrapper(value: any): any {
     // In that case, let's just return it unchanged:
     return value;
   }
+
+  // The calls above only check the wrapper's brand. SerializeJSONProperty uses
+  // ToString and ToNumber for these two wrappers, so custom conversions (and
+  // any errors they throw) must run outside the catch.
+  return objectTag === '[object String]' ? String(value) : +value;
 }
