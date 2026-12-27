@@ -279,6 +279,23 @@ Running the above program should yield
 
 <img src="images/node_example.png" alt="Node Example">
 
+#### Recovering both strings from a character diff
+
+With the default `diffChars` options, you can recover either input from the change objects. Keep the changes in order and skip additions to get the old string, or skip removals to get the new one.
+
+```js
+const {diffChars} = require('diff');
+const changes = diffChars('Hello, Sam!', 'Hello, Jo!');
+
+const oldText = changes.filter(part => !part.added).map(part => part.value).join('');
+const newText = changes.filter(part => !part.removed).map(part => part.value).join('');
+
+console.log(oldText); // Hello, Sam!
+console.log(newText); // Hello, Jo!
+```
+
+If you need the original text, save it separately when comparing non-identical tokens as equal. For example, `diffChars('Cat', 'cat', {ignoreCase: true})` returns a single common change with the value `'cat'`, so the original capitalization is lost. Likewise, `diffWords` can lose differences in whitespace.
+
 #### Basic example in a web page
 
 ```html
