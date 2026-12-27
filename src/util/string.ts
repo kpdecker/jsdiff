@@ -99,7 +99,10 @@ export function hasOnlyWinLineEndings(string: string): boolean {
  * Returns true if the string consistently uses Unix line endings.
  */
 export function hasOnlyUnixLineEndings(string: string): boolean {
-  return !string.includes('\r\n') && string.includes('\n');
+  // A bare carriage return may be literal file content rather than a line ending.
+  // Treat such files as mixed/unknown so autoConvertLineEndings cannot strip it
+  // from inserted content while converting a patch.
+  return !string.includes('\r') && string.includes('\n');
 }
 
 /**

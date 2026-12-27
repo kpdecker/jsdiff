@@ -1786,6 +1786,14 @@ describe('patch/apply', function() {
       expect(applyPatch(oldFile2, diffFile)).to.equal('foo\nnew\r\ntwo\r\nthree\r\nqux\n');
     });
 
+    it('should not convert patch line endings when the source contains a bare carriage return', () => {
+      const oldFile = 'line1\nline2\r';
+      const newFile = 'line1\nline3\r\n';
+      const patch = structuredPatch('test', 'test', oldFile, newFile, undefined, undefined, {context: 0});
+
+      expect(applyPatch(oldFile, patch)).to.equal(newFile);
+    });
+
     it('should not strip a literal carriage return from a no-newline-at-EOF line when patching a Unix file', () => {
       // Regression test for bug fixed in https://github.com/kpdecker/jsdiff/pull/701
       // The final line's content ends with a literal '\r' and has no trailing newline. This '\r' is
