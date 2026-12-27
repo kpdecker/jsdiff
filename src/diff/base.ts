@@ -50,6 +50,65 @@ interface DiscardPlan<TokenT> {
   };
 }
 
+/**
+ * Returns a diff using only insertions or only deletions, if possible. The first pass
+ * verifies that the shorter input is a subsequence, so unsuccessful candidates do not
+ * allocate change objects. A common prefix alone already has a linear path in Myers.
+ */
+function singleDirectionChanges<TokenT>(
+  oldTokens: TokenT[], newTokens: TokenT[], options: AllDiffOptions
+): DraftChangeObject[] | undefined {
+  const added = oldTokens.length < newTokens.length;
+  const shorter = added ? oldTokens : newTokens;
+  const longer = added ? newTokens : oldTokens;
+  let prefix = 0;
+  while (prefix < shorter.length && shorter[prefix] === longer[prefix]) {
+    prefix++;
+  }
+  if (prefix === shorter.length) {
+    return undefined;
+  }
+  let matched = prefix;
+  const editBudget = longer.length - shorter.length;
+  for (let i = prefix; i < longer.length && matched < shorter.length; i++) {
+    if (shorter[matched] === longer[i]) {
+      matched++;
+    } else if (i + 1 - matched > editBudget) {
+      // There are not enough tokens left to complete the subsequence.
+      return undefined;
+    }
+  }
+
+  const components: DraftChangeObject[] = [];
+  function emit(count: number, isEdit: boolean) {
+    if (options.oneChangePerToken) {
+      for (let i = 0; i < count; i++) {
+        components.push({count: 1, added: isEdit && added, removed: isEdit && !added});
+      }
+    } else if (count) {
+      components.push({count, added: isEdit && added, removed: isEdit && !added});
+    }
+  }
+  emit(prefix, false);
+  let shortPos = prefix, longPos = prefix;
+  while (longPos < longer.length) {
+    const editStart = longPos;
+    while (longPos < longer.length &&
+        (shortPos === shorter.length || shorter[shortPos] !== longer[longPos])) {
+      longPos++;
+    }
+    emit(longPos - editStart, true);
+    const equalStart = longPos;
+    while (longPos < longer.length && shortPos < shorter.length &&
+        shorter[shortPos] === longer[longPos]) {
+      longPos++;
+      shortPos++;
+    }
+    emit(longPos - equalStart, false);
+  }
+  return components;
+}
+
 export default class Diff<
   TokenT,
   ValueT extends Iterable<TokenT> = Iterable<TokenT>,
@@ -153,6 +212,23 @@ export default class Diff<
     // original tokens.
     const oldNormalizedAll = oldTokens.map(token => this.normalizeToken(token, options)),
           newNormalizedAll = newTokens.map(token => this.normalizeToken(token, options));
+
+    // For a pure insertion or deletion, the length difference is a lower bound on edit
+    // distance. When the shorter input is a subsequence of the longer one, the bound is
+    // attained, and every shortest path consists solely of that kind of edit. Greedily
+    // consuming equal tokens picks the same alignment as the Myers loop, even for duplicate
+    // tokens (unlike trimming the common suffix).
+    // Preserve custom equality, async scheduling and time-limit behavior by using the existing
+    // search for those cases. A one-edit diff also needs no shortcut: its Myers search
+    // visits at most two diagonals.
+    const minEdits = Math.abs(oldTokens.length - newTokens.length);
+    if (!callback && maxExecutionTime === Infinity && minEdits > 1 && minEdits <= maxEditLength &&
+        !options.comparator && this.equals === Diff.prototype.equals) {
+      const components = singleDirectionChanges(oldNormalizedAll, newNormalizedAll, options);
+      if (components) {
+        return this.postProcess(this.buildValues(components, newTokens, oldTokens), options);
+      }
+    }
 
     // A token that occurs (post-normalization) on only one side must be an insertion or a
     // deletion: no common subsequence can contain it, since every token of a common
