@@ -131,7 +131,7 @@ export default class Diff<
       }
 
 
-      let value = this.buildValues(components, newTokens, oldTokens);
+      let value = this.buildValues(components, newTokens, oldTokens, options);
       value = this.postProcess(value, options);
       if (callback) {
         enqueueTask(function() { callback(value); });
@@ -565,7 +565,8 @@ export default class Diff<
     return Array.from(value);
   }
 
-  join(chars: TokenT[]): ValueT {
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  join(chars: TokenT[], options?: AllDiffOptions): ValueT {
     // Assumes ValueT is string, which is the case for most subclasses.
     // When it's false, e.g. in diffArrays, this method needs to be overridden (e.g. with a no-op)
     // Yes, the casts are verbose and ugly, because this pattern - of having the base class SORT OF
@@ -588,7 +589,8 @@ export default class Diff<
   private buildValues(
     components: DraftChangeObject[],
     newTokens: TokenT[],
-    oldTokens: TokenT[]
+    oldTokens: TokenT[],
+    options: AllDiffOptions
   ): ChangeObject<ValueT>[] {
     // The components arrive in output order, covering the full inputs (the dropped tokens and the
     // cut prefix have already been reinstated), so walking them in order walks both token arrays.
@@ -607,9 +609,9 @@ export default class Diff<
             return (oldValue as string).length > (value as string).length ? oldValue : value;
           });
 
-          component.value = this.join(value);
+          component.value = this.join(value, options);
         } else {
-          component.value = this.join(newTokens.slice(newPos, newPos + component.count));
+          component.value = this.join(newTokens.slice(newPos, newPos + component.count), options);
         }
         newPos += component.count;
 
@@ -618,7 +620,7 @@ export default class Diff<
           oldPos += component.count;
         }
       } else {
-        component.value = this.join(oldTokens.slice(oldPos, oldPos + component.count));
+        component.value = this.join(oldTokens.slice(oldPos, oldPos + component.count), options);
         oldPos += component.count;
       }
     }

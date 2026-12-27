@@ -147,6 +147,84 @@ describe('WordDiff', function() {
   });
 
   describe('#diffWords', function() {
+    describe('ignorePunctuation', function() {
+      const options = {ignorePunctuation: true};
+
+      it('keeps punctuation from the new text without counting it as edits or tokens', () => {
+        const before = 'Hello, world!';
+        const after = '“Hello”…\nworld.';
+        expect(diffWords(before, after, {...options, maxEditLength: 0})).to.eql([
+          {added: false, removed: false, value: after, count: 2}
+        ]);
+        expect(diffWords(before, after, {maxEditLength: 0})).to.be.undefined;
+        expect(diffWordsWithSpace(before, after, {...options, maxEditLength: 0})).to.be.undefined;
+      });
+
+      it('treats punctuation as a separator, without running words together', () => {
+        expect(convertChangesToXML(diffWords('well-known', 'well known', options))).to.equal('well known');
+        expect(convertChangesToXML(diffWords('well-known', 'wellknown', options)))
+          .to.equal('<del>well-known</del><ins>wellknown</ins>');
+      });
+
+      it('keeps shared punctuation outside replacements and avoids doubling it at edits', () => {
+        for (const [before, after, expected] of [
+          ['a, “b”, c', 'a, “d”, c', 'a, “<del>b</del><ins>d</ins>”, c'],
+          ['a, b, c', 'a, c', 'a, <del>b, </del>c'],
+          ['a, c', 'a, b, c', 'a, <ins>b, </ins>c'],
+          ['a, b', 'b', '<del>a, </del>b'],
+          ['a, b', 'a', 'a<del>, b</del>']
+        ]) {
+          expect(convertChangesToXML(diffWords(before, after, options))).to.equal(expected);
+        }
+      });
+
+      it('never shares half a punctuation mark between a replacement and an unchanged word', () => {
+        // The first pair shares a high surrogate and the second shares a low surrogate.
+        const before = 'a\u{10100}x\u{1104B}b';
+        const after = 'a\u{10101}y\u{1144B}b';
+        expect(convertChangesToXML(diffWords(before, after, options)))
+          .to.equal('a<del>\u{10100}x\u{1104B}</del><ins>\u{10101}y\u{1144B}</ins>b');
+      });
+
+      it('preserves symbols, emoji and underscores in identifiers', () => {
+        for (const [before, after] of [['€', '$'], ['+', '='], ['😅', '😀'], ['a_b', 'ab'], ['_a', 'a']]) {
+          expect(diffWords(before, after, {...options, maxEditLength: 0})).to.be.undefined;
+        }
+      });
+
+      it('treats punctuation-only input like whitespace-only input', () => {
+        expect(convertChangesToXML(diffWords('?!', '。 ，', options))).to.equal('。 ，');
+        expect(convertChangesToXML(diffWords('', '?!', options))).to.equal('<ins>?!</ins>');
+        expect(convertChangesToXML(diffWords('?!', '', options))).to.equal('<del>?!</del>');
+      });
+
+      it('supports one change per token and ignoreCase together', () => {
+        expect(diffWords('A B C D', 'a，b、e。d', {...options, ignoreCase: true, oneChangePerToken: true})).to.eql([
+          {added: false, removed: false, value: 'a，', count: 1},
+          {added: false, removed: false, value: 'b', count: 1},
+          {added: false, removed: true, value: ' C ', count: 1},
+          {added: true, removed: false, value: '、e。', count: 1},
+          {added: false, removed: false, value: 'd', count: 1}
+        ]);
+      });
+
+      it('respects punctuation within words returned by a word segmenter', () => {
+        const intlSegmenter = new Intl.Segmenter('en', {granularity: 'word'});
+        const opts = {...options, intlSegmenter, maxEditLength: 0};
+        expect(diffWords("don't stop", "“don't”, stop!", opts)).to.eql([
+          {added: false, removed: false, value: "“don't”, stop!", count: 2}
+        ]);
+        expect(diffWords("don't stop", 'dont stop', opts)).to.be.undefined;
+      });
+
+      it('uses the same separators for asynchronous calls', done => {
+        diffWords('你好，世界！', '你好、世界。', {...options, callback(result) {
+          expect(convertChangesToXML(result)).to.equal('你好、世界。');
+          done();
+        }});
+      });
+    });
+
     it("should ignore whitespace changes between tokens that aren't added or deleted", function() {
       const diffResult = diffWords('New    Value', 'New \n \t Value');
       expect(convertChangesToXML(diffResult)).to.equal('New \n \t Value');

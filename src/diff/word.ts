@@ -52,63 +52,106 @@ const extendedWordChars = 'a-zA-Z0-9_\\u{AD}\\u{C0}-\\u{D6}\\u{D8}-\\u{F6}\\u{F8
 const tokenizeIncludingWhitespace = new RegExp(`[${extendedWordChars}]+|\\s+|[^${extendedWordChars}]`, 'ug');
 
 
+type WordOptions = DiffWordsOptionsAbortable | DiffWordsOptionsNonabortable;
+
+// An underscore is a word character in the default tokenizer, even at the
+// ends of identifiers. Only ignore whole punctuation segments, so e.g. the
+// apostrophe in "don't" remains significant if a segmenter keeps it in a word.
+function isSeparator(part: string, options: WordOptions): boolean {
+  return (/\s/).test(part) || (!!options.ignorePunctuation && (/^[^\P{P}_]+$/u).test(part));
+}
+
+function splitParts(value: string, options: WordOptions): string[] {
+  let parts;
+  if (options.intlSegmenter) {
+    const segmenter: Intl.Segmenter = options.intlSegmenter;
+    if (segmenter.resolvedOptions().granularity != 'word') {
+      throw new Error('The segmenter passed must have a granularity of "word"');
+    }
+    // We want `parts` to be an array whose elements alternate between being
+    // pure whitespace and being pure non-whitespace. This is ALMOST what the
+    // segments returned by a word-based Intl.Segmenter already look like,
+    // but not quite - see explanation in the docs of our custom segment()
+    // function.
+    parts = segment(value, segmenter);
+  } else {
+    parts = value.match(tokenizeIncludingWhitespace) || [];
+  }
+  return parts;
+}
+
+function separators(value: string, options: WordOptions): [string, string] {
+  if (!options.ignorePunctuation) {
+    return leadingAndTrailingWs(value, options.intlSegmenter);
+  }
+  // Use the same token boundaries as tokenize(), including the segmenter's
+  // treatment of punctuation inside words and diacritics on whitespace.
+  const parts = splitParts(value, options);
+  let start = 0, end = parts.length;
+  while (start < parts.length && isSeparator(parts[start], options)) {
+    start++;
+  }
+  while (end && isSeparator(parts[end - 1], options)) {
+    end--;
+  }
+  return [parts.slice(0, start).join(''), parts.slice(end).join('')];
+}
+
+function leadingSeparator(value: string, options: WordOptions): string {
+  return options.ignorePunctuation ? separators(value, options)[0] : leadingWs(value, options.intlSegmenter);
+}
+
+function trailingSeparator(value: string, options: WordOptions): string {
+  return options.ignorePunctuation ? separators(value, options)[1] : trailingWs(value, options.intlSegmenter);
+}
+
 class WordDiff extends Diff<string, string> {
-  normalizeToken(token: string, options: DiffWordsOptionsAbortable | DiffWordsOptionsNonabortable) {
-    return super.normalizeToken(token, options)
-      // Unlike the other normalizers, this trim doesn't depend on any option: diffWords always
-      // ignores the whitespace around words, which every token carries (see above).
-      .trim();
+  normalizeToken(token: string, options: WordOptions) {
+    if (options.ignorePunctuation) {
+      const [before, after] = separators(token, options);
+      return super.normalizeToken(token.slice(before.length, token.length - after.length), options);
+    }
+    return super.normalizeToken(token, options).trim();
   }
 
-  tokenize(value: string, options: DiffWordsOptionsAbortable | DiffWordsOptionsNonabortable = {}) {
-    let parts;
-    if (options.intlSegmenter) {
-      const segmenter: Intl.Segmenter = options.intlSegmenter;
-      if (segmenter.resolvedOptions().granularity != 'word') {
-        throw new Error('The segmenter passed must have a granularity of "word"');
-      }
-      // We want `parts` to be an array whose elements alternate between being
-      // pure whitespace and being pure non-whitespace. This is ALMOST what the
-      // segments returned by a word-based Intl.Segmenter already look like,
-      // but not quite - see explanation in the docs of our custom segment()
-      // function.
-      parts = segment(value, segmenter);
-    } else {
-      parts = value.match(tokenizeIncludingWhitespace) || [];
-    }
+  tokenize(value: string, options: WordOptions = {}) {
+    const parts = splitParts(value, options);
     const tokens: string[] = [];
-    let prevPart: string | null = null;
-    parts.forEach(part => {
-      if ((/\s/).test(part)) {
-        if (prevPart == null) {
-          tokens.push(part);
-        } else {
-          tokens.push(tokens.pop() + part);
-        }
-      } else if (prevPart != null && (/\s/).test(prevPart)) {
-        if (tokens[tokens.length - 1] == prevPart) {
-          tokens.push(tokens.pop() + part);
-        } else {
-          tokens.push(prevPart + part);
-        }
+    // Collect runs of whitespace and ignored punctuation together. A gap
+    // belongs to both adjacent tokens until postProcess distributes it.
+    let gap = '';
+    for (const part of parts) {
+      if (isSeparator(part, options)) {
+        gap += part;
       } else {
-        tokens.push(part);
+        if (gap && tokens.length) {
+          tokens[tokens.length - 1] += gap;
+        }
+        tokens.push(gap + part);
+        gap = '';
       }
-
-      prevPart = part;
-    });
+    }
+    if (gap) {
+      if (tokens.length) {
+        tokens[tokens.length - 1] += gap;
+      } else {
+        tokens.push(gap);
+      }
+    }
     return tokens;
   }
 
-  join(tokens: string[]) {
+  join(tokens: string[], options: WordOptions = {}) {
     // Tokens being joined here will always have appeared consecutively in the
-    // same text, so we can simply strip off the leading whitespace from all the
-    // tokens except the first (and except any whitespace-only tokens - but such
+    // same text, so we can simply strip off the leading separators from all the
+    // tokens except the first (and except any separator-only tokens - but such
     // a token will always be the first and only token anyway) and then join them
     // and the whitespace around words and punctuation will end up correct.
     return tokens.map((token, i) => {
       if (i == 0) {
         return token;
+      } else if (options.ignorePunctuation) {
+        return token.slice(leadingSeparator(token, options).length);
       } else {
         return token.replace((/^\s+/), '');
       }
@@ -121,7 +164,7 @@ class WordDiff extends Diff<string, string> {
     }
 
     if (!options.oneChangePerToken) {
-      dedupeWhitespaceInDiff(changes, options.intlSegmenter);
+      dedupeWhitespaceInDiff(changes, options);
       return changes;
     }
 
@@ -141,7 +184,7 @@ class WordDiff extends Diff<string, string> {
         groupedChanges.push({
           added: currentGroup[0].added,
           removed: currentGroup[0].removed,
-          value: this.join(currentGroup.map(change => change.value)),
+          value: this.join(currentGroup.map(change => change.value), options),
           count: currentGroup.length
         });
         currentGroup = [change];
@@ -150,12 +193,12 @@ class WordDiff extends Diff<string, string> {
     groupedChanges.push({
       added: currentGroup[0].added,
       removed: currentGroup[0].removed,
-      value: this.join(currentGroup.map(change => change.value)),
+      value: this.join(currentGroup.map(change => change.value), options),
       count: currentGroup.length
     });
 
     // Run the same whitespace deduping that would've happened in the non-oneChangePerToken case
-    dedupeWhitespaceInDiff(groupedChanges, options.intlSegmenter);
+    dedupeWhitespaceInDiff(groupedChanges, options);
 
     // And now split everything up into single-token change objects again!
     const result: ChangeObject<string>[] = [];
@@ -164,7 +207,7 @@ class WordDiff extends Diff<string, string> {
         result.push({
           added: change.added,
           removed: change.removed,
-          value: i == 0 ? token : token.substring(leadingWs(token, options.intlSegmenter).length),
+          value: i == 0 ? token : token.substring(leadingSeparator(token, options).length),
           count: 1
         });
       }
@@ -220,7 +263,7 @@ export function diffWords(oldStr: string, newStr: string, options?: any): undefi
 
 function dedupeWhitespaceInDiff(
   changes: ChangeObject<string>[],
-  segmenter?: Intl.Segmenter
+  options: WordOptions
 ): void {
   let lastKeep: ChangeObject<string> | null = null;
   // Change objects representing any insertion or deletion since the last
@@ -234,7 +277,7 @@ function dedupeWhitespaceInDiff(
       deletion = change;
     } else {
       if (insertion || deletion) { // May be false at start of text
-        dedupeWhitespaceInChangeObjects(lastKeep, deletion, insertion, change, segmenter);
+        dedupeWhitespaceInChangeObjects(lastKeep, deletion, insertion, change, options);
       }
       lastKeep = change;
       insertion = null;
@@ -242,7 +285,7 @@ function dedupeWhitespaceInDiff(
     }
   });
   if (insertion || deletion) {
-    dedupeWhitespaceInChangeObjects(lastKeep, deletion, insertion, null, segmenter);
+    dedupeWhitespaceInChangeObjects(lastKeep, deletion, insertion, null, options);
   }
 }
 
@@ -251,8 +294,10 @@ function dedupeWhitespaceInChangeObjects(
   deletion: ChangeObject<string> | null,
   insertion: ChangeObject<string> | null,
   endKeep: ChangeObject<string> | null,
-  segmenter?: Intl.Segmenter
+  options: WordOptions
 ): void {
+  // When ignorePunctuation is set, all references to whitespace below
+  // include standalone punctuation.
   // Before returning, we tidy up the leading and trailing whitespace of the
   // change objects to eliminate cases where trailing whitespace in one object
   // is repeated as leading whitespace in the next.
@@ -296,8 +341,8 @@ function dedupeWhitespaceInChangeObjects(
   // * Just a "delete"
   // We handle the three cases separately.
   if (deletion && insertion) {
-    const [oldWsPrefix, oldWsSuffix] = leadingAndTrailingWs(deletion.value, segmenter);
-    const [newWsPrefix, newWsSuffix] = leadingAndTrailingWs(insertion.value, segmenter);
+    const [oldWsPrefix, oldWsSuffix] = separators(deletion.value, options);
+    const [newWsPrefix, newWsSuffix] = separators(insertion.value, options);
 
     if (startKeep) {
       const commonWsPrefix = longestCommonPrefix(oldWsPrefix, newWsPrefix);
@@ -319,17 +364,17 @@ function dedupeWhitespaceInChangeObjects(
     // whitespace and deleting duplicate leading whitespace where
     // present.
     if (startKeep) {
-      const ws = leadingWs(insertion.value, segmenter);
+      const ws = leadingSeparator(insertion.value, options);
       insertion.value = insertion.value.substring(ws.length);
     }
     if (endKeep) {
-      const ws = leadingWs(endKeep.value, segmenter);
+      const ws = leadingSeparator(endKeep.value, options);
       endKeep.value = endKeep.value.substring(ws.length);
     }
   // otherwise we've got a deletion and no insertion
   } else if (startKeep && endKeep) {
-    const newWsFull = leadingWs(endKeep.value, segmenter),
-        [delWsStart, delWsEnd] = leadingAndTrailingWs(deletion!.value, segmenter);
+    const newWsFull = leadingSeparator(endKeep.value, options),
+        [delWsStart, delWsEnd] = separators(deletion!.value, options);
 
     // Any whitespace that comes straight after startKeep in both the old and
     // new texts, assign to startKeep and remove from the deletion.
@@ -357,16 +402,16 @@ function dedupeWhitespaceInChangeObjects(
     // We are at the start of the text. Preserve all the whitespace on
     // endKeep, and just remove whitespace from the end of deletion to the
     // extent that it overlaps with the start of endKeep.
-    const endKeepWsPrefix = leadingWs(endKeep.value, segmenter);
-    const deletionWsSuffix = trailingWs(deletion!.value, segmenter);
+    const endKeepWsPrefix = leadingSeparator(endKeep.value, options);
+    const deletionWsSuffix = trailingSeparator(deletion!.value, options);
     const overlap = maximumOverlap(deletionWsSuffix, endKeepWsPrefix);
     deletion!.value = removeSuffix(deletion!.value, overlap);
   } else if (startKeep) {
     // We are at the END of the text. Preserve all the whitespace on
     // startKeep, and just remove whitespace from the start of deletion to
     // the extent that it overlaps with the end of startKeep.
-    const startKeepWsSuffix = trailingWs(startKeep.value, segmenter);
-    const deletionWsPrefix = leadingWs(deletion!.value, segmenter);
+    const startKeepWsSuffix = trailingSeparator(startKeep.value, options);
+    const deletionWsPrefix = leadingSeparator(deletion!.value, options);
     const overlap = maximumOverlap(startKeepWsSuffix, deletionWsPrefix);
     deletion!.value = removePrefix(deletion!.value, overlap);
   }
