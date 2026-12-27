@@ -152,6 +152,13 @@ interface DiffWordsOptions extends CommonDiffOptions {
   ignoreCase?: boolean
 
   /**
+   * In `diffWords`, treat standalone Unicode punctuation (except underscores) like whitespace.
+   * The new text's punctuation is preserved in unchanged runs.
+   * @default false
+   */
+  ignorePunctuation?: boolean
+
+  /**
    * An optional [`Intl.Segmenter`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Intl/Segmenter) object (which must have a `granularity` of `'word'`) for `diffWords` to use to split the text into words.
    *
    * Note that this is (deliberately) incorrectly typed as `any` to avoid users whose `lib` & `target` settings in tsconfig.json are older than es2022 getting type errors when they build about `Intl.Segmenter` not existing.

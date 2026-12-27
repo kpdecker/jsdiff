@@ -1,29 +1,25 @@
+// Separator runs can include punctuation outside the BMP. Don't assign
+// just one half of a surrogate pair to a neighbouring change object.
 export function longestCommonPrefix(str1: string, str2: string): string {
-  let i;
-  for (i = 0; i < str1.length && i < str2.length; i++) {
-    if (str1[i] != str2[i]) {
-      return str1.slice(0, i);
-    }
+  let i = 0;
+  while (i < str1.length && i < str2.length && str1[i] == str2[i]) {
+    i++;
+  }
+  if (i && (/[\uD800-\uDBFF]/).test(str1[i - 1])) {
+    i--;
   }
   return str1.slice(0, i);
 }
 
 export function longestCommonSuffix(str1: string, str2: string): string {
-  let i;
-
-  // Unlike longestCommonPrefix, we need a special case to handle all scenarios
-  // where we return the empty string since str1.slice(-0) will return the
-  // entire string.
-  if (!str1 || !str2 || str1[str1.length - 1] != str2[str2.length - 1]) {
-    return '';
+  let i = 0;
+  while (i < str1.length && i < str2.length && str1[str1.length - i - 1] == str2[str2.length - i - 1]) {
+    i++;
   }
-
-  for (i = 0; i < str1.length && i < str2.length; i++) {
-    if (str1[str1.length - (i + 1)] != str2[str2.length - (i + 1)]) {
-      return str1.slice(-i);
-    }
+  if (i && (/[\uDC00-\uDFFF]/).test(str1[str1.length - i])) {
+    i--;
   }
-  return str1.slice(-i);
+  return str1.slice(str1.length - i);
 }
 
 export function replacePrefix(string: string, oldPrefix: string, newPrefix: string): string {
