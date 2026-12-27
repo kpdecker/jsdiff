@@ -33,6 +33,56 @@ describe('diff/array', function() {
       ]);
     });
 
+    it('avoids exploring mixed insertion/deletion paths for a pure insertion', function() {
+      const oldArray = Array.from({length: 2000}, (_, i) => i % 2 ? 'b' : 'a');
+      const prefix = Array(1000).fill('b');
+      const newArray = [...prefix, ...oldArray];
+      // Detect whether the general search is entered without asserting timing on CI.
+      const buildDiscardPlan = arrayDiff.buildDiscardPlan;
+      let plans = 0;
+      arrayDiff.buildDiscardPlan = function(...args) {
+        plans++;
+        return buildDiscardPlan.apply(this, args);
+      };
+      try {
+        expect(diffArrays(oldArray, newArray)).to.deep.equal([
+          {count: prefix.length, value: prefix, added: true, removed: false},
+          {count: oldArray.length, value: oldArray, added: false, removed: false}
+        ]);
+        expect(plans).to.equal(0);
+        plans = 0;
+        expect(diffArrays(newArray, oldArray)).to.deep.equal([
+          {count: prefix.length, value: prefix, added: false, removed: true},
+          {count: oldArray.length, value: oldArray, added: false, removed: false}
+        ]);
+        expect(plans).to.equal(0);
+      } finally {
+        delete arrayDiff.buildDiscardPlan;
+      }
+    });
+
+    it('preserves the greedy alignment and edit limit for repeated tokens', function() {
+      const oldArray = ['a', 'b', 'a'];
+      const newArray = ['a', 'a', 'b', 'a', 'a'];
+      const expected = [
+        {count: 1, value: ['a'], added: false, removed: false},
+        {count: 1, value: ['a'], added: true, removed: false},
+        {count: 2, value: ['b', 'a'], added: false, removed: false},
+        {count: 1, value: ['a'], added: true, removed: false}
+      ];
+      expect(diffArrays(oldArray, newArray, {maxEditLength: 2})).to.deep.equal(expected);
+      expect(diffArrays(oldArray, newArray, {maxEditLength: 1})).to.be.undefined;
+      expect(diffArrays(oldArray, newArray, {oneChangePerToken: true})).to.deep.equal([
+        ...expected.slice(0, 2),
+        {count: 1, value: ['b'], added: false, removed: false},
+        {count: 1, value: ['a'], added: false, removed: false},
+        expected[3]
+      ]);
+      expect(diffArrays(newArray, oldArray)).to.deep.equal(expected.map(change => ({
+        ...change, added: false, removed: change.added
+      })));
+    });
+
     describe('default equality semantics', function() {
       // These semantics exist simply because they are what `===` does and we use `===`. There is
       // no profound reason a priori that this should be our notion of equality; it is just the
