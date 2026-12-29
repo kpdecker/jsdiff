@@ -1076,6 +1076,19 @@ describe('patch/create', function() {
         '+bbb\n'
       );
     });
+    it('restores the missing space on a blank context line in a Windows patch', function() {
+      const patch = parsePatch(
+        '--- old.txt\r\n'
+        + '+++ new.txt\r\n'
+        + '@@ -1,2 +1,2 @@\r\n'
+        + '\r\n'
+        + '-old\r\n'
+        + '+new\r\n'
+      );
+      const [reparsed] = parsePatch(formatPatch(patch));
+      expect(reparsed.hunks[0].lines).to.deep.equal([' \r', '-old\r', '+new\r']);
+    });
+
     it('should roughly be the inverse of parsePatch', function() {
       // There are so many differences in how a semantically-equivalent patch
       // can be formatted in unified diff format, AND in JsDiff's structured
