@@ -446,7 +446,9 @@ export function formatPatch(patch: StructuredPatch | StructuredPatch[], headerOp
       + ' @@'
     );
     for (const line of hunk.lines) {
-      ret.push(line);
+      // parsePatch only accepts a bare '\r' as blank context in an all-CRLF patch.
+      // We emit LF headers, so restore the missing context marker.
+      ret.push(line === '\r' ? ' \r' : line);
     }
   }
 
