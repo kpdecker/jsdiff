@@ -1797,6 +1797,41 @@ describe('patch/apply', function() {
       expect(applyPatch(oldFile, patch)).to.equal(newFile);
     });
 
+    it('should convert a Windows patch applied to a file with no line endings at all', () => {
+      // A source containing no newline characters whatsoever (here: an empty file) cannot
+      // conflict with the patch's line endings, so autoConvertLineEndings must treat it as
+      // a Unix-style file. Previously the conversion was skipped entirely: creating a file
+      // from a Windows patch leaked \r\n into the result instead of the \n the equivalent
+      // Unix patch produces.
+      const diffFile =
+        'Index: testFileName\r\n'
+        + '===================================================================\r\n'
+        + '--- testFileName\r\n'
+        + '+++ testFileName\r\n'
+        + '@@ -0,0 +1,2 @@\r\n'
+        + '+line1\r\n'
+        + '+line2\r\n';
+
+      expect(applyPatch('', diffFile)).to.equal('line1\nline2\n');
+    });
+
+    it('should convert a Windows patch applied to a single-line file without a trailing newline', () => {
+      // As above, but for a non-empty source with no newline characters: hasOnlyUnixLineEndings
+      // previously required the source to contain at least one '\n', so the Windows patch was
+      // left unconverted and failed to apply at all (its context lines ended in '\r').
+      const diffFile =
+        'Index: testFileName\r\n'
+        + '===================================================================\r\n'
+        + '--- testFileName\r\n'
+        + '+++ testFileName\r\n'
+        + '@@ -1,1 +1,3 @@\r\n'
+        + ' line1\r\n'
+        + '+line2\r\n'
+        + '+line3\r\n';
+
+      expect(applyPatch('line1', diffFile)).to.equal('line1\nline2\nline3');
+    });
+
     it('should leave patch file endings alone if autoConvertLineEndings=false', () => {
       const oldFile = 'foo\r\nbar\r\nbaz\r\nqux\r\n';
       const diffFile =

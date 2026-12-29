@@ -96,10 +96,12 @@ export function hasOnlyWinLineEndings(string: string): boolean {
 }
 
 /**
- * Returns true if the string consistently uses Unix line endings.
+ * Returns true if the string consistently uses Unix line endings. A string containing no
+ * line endings at all (e.g. an empty string, or a single line without a trailing newline)
+ * vacuously qualifies, mirroring `isUnix`'s treatment of patches that involve no line endings.
  */
 export function hasOnlyUnixLineEndings(string: string): boolean {
-  return !string.includes('\r\n') && string.includes('\n');
+  return !string.includes('\r\n');
 }
 
 /**
