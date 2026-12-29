@@ -277,4 +277,75 @@ describe('diff/line', function() {
       ]
     );
   });
+
+  describe('texts with many differences', function() {
+    // Two unrelated texts made of the same few lines
+    function createText(seed, lineCount) {
+      let text = '';
+      for (let i = 0; i < lineCount; i++) {
+        seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
+        text += `line ${(seed >>> 8) % 100}\n`;
+      }
+      return text;
+    }
+
+    // Sums up the diff as one string per unchanged line, saying where it is in both texts
+    function getUnchangedLines(changes) {
+      const unchanged = [];
+      let oldLine = 0, newLine = 0;
+      for (const {count, added, removed} of changes) {
+        for (let i = 0; i < count; i++) {
+          if (!added && !removed) {
+            unchanged.push(`${oldLine}=${newLine}`);
+          }
+          oldLine += added ? 0 : 1;
+          newLine += removed ? 0 : 1;
+        }
+      }
+      return unchanged.join(' ');
+    }
+
+    const oldText = createText(1, 1500), newText = createText(2, 1500);
+
+    it('gives the same diff as when a comparator rules out the faster algorithm', function() {
+      const changes = diffLines(oldText, newText);
+      expect(changes.filter(change => !change.added).map(change => change.value).join('')).to.equal(oldText);
+      expect(changes.filter(change => !change.removed).map(change => change.value).join('')).to.equal(newText);
+
+      const slowChanges = diffLines(oldText, newText, {comparator: (left, right) => left === right});
+      expect(getUnchangedLines(changes) === getUnchangedLines(slowChanges)).to.equal(true);
+    });
+
+    it('respects maxEditLength', function() {
+      const changes = diffLines(oldText, newText);
+      const editLength = changes.reduce(
+        (sum, change) => sum + (change.added || change.removed ? change.count : 0), 0);
+      expect(diffLines(oldText, newText, {maxEditLength: editLength - 1})).to.equal(undefined);
+      expect(diffLines(oldText, newText, {maxEditLength: editLength})).to.eql(changes);
+    });
+
+    it('supports async mode', function(done) {
+      diffLines(oldText, newText, {
+        callback: function(changes) {
+          expect(changes).to.eql(diffLines(oldText, newText));
+          done();
+        }
+      });
+    });
+
+    it('calls back even if maxEditLength is NaN', function(done) {
+      diffLines(oldText, newText, {
+        maxEditLength: NaN,
+        callback: function(changes) {
+          expect(changes).to.eql(diffLines(oldText, newText));
+          done();
+        }
+      });
+    });
+
+    it('does not take many seconds for large texts', function() {
+      const changes = diffLines(createText(3, 20000), createText(4, 20000), {timeout: 1500});
+      expect(changes).not.to.equal(undefined);
+    });
+  });
 });

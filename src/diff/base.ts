@@ -1,5 +1,6 @@
 import type {ChangeObject, AllDiffOptions, AbortableDiffOptions, DiffCallbackNonabortable, CallbackOptionAbortable, CallbackOptionNonabortable, DiffCallbackAbortable, TimeoutOption, MaxEditLengthOption} from '../types.js';
 import {enqueueTask} from '../util/yield.js';
+import {longestCommonSubsequence, type MatchRun} from '../util/lcs.js';
 
 /**
  * Like a ChangeObject, but with no value and an extra `previousComponent` property.
@@ -18,11 +19,6 @@ interface DraftChangeObject {
     value?: any;
 }
 
-interface Path {
-  oldPos: number;
-  lastComponent: DraftChangeObject | undefined
-}
-
 /**
  * Bookkeeping for the "cut the common prefix + discard tokens unique to one side" optimisation
  * (see buildDiscardPlan). The maximal common prefix is cut off first; what remains of each input
@@ -31,24 +27,23 @@ interface Path {
  * main Myers algorithm loop runs on the remaining skeleton only. This records the cut and the
  * skeleton plus everything needed to reinstate the dropped tokens afterwards.
  */
-interface DiscardPlan<TokenT> {
+interface DiscardPlan {
   /** Length of the maximal common prefix, cut before diffing and reinstated at the front of the
    * output afterwards. The common suffix is deliberately not cut - see the comment at the cut
    * in buildDiscardPlan. */
   prefixLen: number;
-  discard: {
-    /** Normalized forms of the skeleton tokens; the main loop compares these. */
-    oldSkNorm: TokenT[];
-    newSkNorm: TokenT[];
-    /** For each skeleton token, its index in the input it came from. Strictly
-     * increasing. */
-    oldSkToOrig: number[];
-    newSkToOrig: number[];
-    /** How many tokens were dropped from each side's rump. */
-    discardedOld: number;
-    discardedNew: number;
-  };
+  /** The skeletons, with each token replaced by an integer in [0, idCount). Two tokens have the same
+   * id if and only if their normalized forms are equal. The main loop compares these. */
+  oldIds: number[];
+  newIds: number[];
+  idCount: number;
+  /** For each skeleton token, its index in the input it came from. Strictly increasing. */
+  oldSkToOrig: number[];
+  newSkToOrig: number[];
 }
+
+/** The edit length up to which it's not worth considering longestCommonSubsequence. */
+const MIN_SWITCH_EDIT_LENGTH = 32;
 
 export default class Diff<
   TokenT,
@@ -109,28 +104,7 @@ export default class Diff<
     options: AllDiffOptions & Partial<TimeoutOption> & Partial<MaxEditLengthOption>,
     callback: DiffCallbackAbortable<ValueT> | DiffCallbackNonabortable<ValueT> | undefined
   ): ChangeObject<ValueT>[] | undefined {
-    const done = (lastComponent: DraftChangeObject | undefined) => {
-      // The main Myers algorithm loop (henceforth "the main loop", implemented below via repeated
-      // calls to execEditLength) produced components for the skeleton of the rump only (the rump
-      // being each input minus its cut common prefix, and the skeleton the rump minus its dropped
-      // tokens), as a back-to-front linked list. Walk it into an array in output order (detaching
-      // the links as we go, so the components end up as plain objects), then reinstate the dropped
-      // tokens and the cut prefix with expandDiscarded, before buildValues (which slices the
-      // *original* token arrays by component count).
-      let components: DraftChangeObject[] = [];
-      for (let component = lastComponent; component;) {
-        const previous = component.previousComponent;
-        delete component.previousComponent;
-        components.push(component);
-        component = previous;
-      }
-      components.reverse();
-
-      if (plan) {
-        components = this.expandDiscarded(components, plan, options);
-      }
-
-
+    const done = (components: DraftChangeObject[]) => {
       let value = this.buildValues(components, newTokens, oldTokens);
       value = this.postProcess(value, options);
       if (callback) {
@@ -163,22 +137,17 @@ export default class Diff<
     // consumes a common prefix in linear time anyway, so cutting it is not itself a speedup.
     // The common suffix is deliberately left in place - see the comment at the cut in
     // buildDiscardPlan.
-    const plan = this.buildDiscardPlan(
-      oldTokens, newTokens, oldNormalizedAll, newNormalizedAll, options);
+    const plan = this.buildDiscardPlan(oldNormalizedAll, newNormalizedAll, options);
 
     // So long as we were able to generate a `plan`, the main loop then runs on the skeleton.
     // All lengths from here on are skeleton lengths.
-    const oldNormalized = plan
-      ? (plan.discard.oldSkNorm)
-      : oldNormalizedAll;
-    const newNormalized = plan
-      ? (plan.discard.newSkNorm)
-      : newNormalizedAll;
-    const newLen = newNormalized.length, oldLen = oldNormalized.length;
+    const oldLen = plan ? plan.oldIds.length : oldTokens.length,
+          newLen = plan ? plan.newIds.length : newTokens.length;
 
     if (plan) {
       // The dropped tokens (representing guaranteed insertions or deletions) cost one edit each:
-      maxEditLength -= plan.discard.discardedOld + plan.discard.discardedNew;
+      maxEditLength -= oldTokens.length - plan.prefixLen - oldLen;
+      maxEditLength -= newTokens.length - plan.prefixLen - newLen;
     }
 
     // If the discard step has ALREADY used our full quota of edits - or if the maxEditLength
@@ -190,16 +159,39 @@ export default class Diff<
       return undefined;
     }
 
+    // Whether the tokens at oldPos and newPos match, when there is no plan.
+    const equalsAt = (oldPos: number, newPos: number) =>
+      this.equals(oldNormalizedAll[oldPos], newNormalizedAll[newPos], options);
+
+    // What we need to remember about a path to be able to output it, as a chain with the last item
+    // first. With a plan, that is only the matches, since expandDiscarded works out the edits from
+    // them. Without one, it is every component, since the edits must come out in path order.
+    type Trail = MatchRun | DraftChangeObject | undefined;
+    const finish = (trail: Trail) => done(plan
+      ? this.expandDiscarded(trail as MatchRun | undefined, plan, oldTokens.length, newTokens.length, options)
+      : this.unchain(trail as DraftChangeObject | undefined));
+    const addMatches = (trail: Trail, oldEnd: number, newEnd: number, count: number): Trail => plan
+      ? {oldEnd, newEnd, count, previous: trail as MatchRun | undefined}
+      : this.addToPath(trail as DraftChangeObject | undefined, false, false, count, options);
+
     // Seed editLength = 0, i.e. the content starts with the same values
-    const initialPath: Path = { oldPos: -1, lastComponent: undefined };
-    let newPos = this.extractCommon(initialPath, newNormalized, oldNormalized, 0, options);
-    if (initialPath.oldPos + 1 >= oldLen && newPos + 1 >= newLen) {
+    let seedCount = 0;
+    while (seedCount < oldLen && seedCount < newLen && (plan
+      ? plan.oldIds[seedCount] === plan.newIds[seedCount]
+      : equalsAt(seedCount, seedCount))) {
+      seedCount++;
+    }
+    const seedTrail = seedCount ? addMatches(undefined, seedCount, seedCount, seedCount) : undefined;
+    if (seedCount >= oldLen && seedCount >= newLen) {
       // The main loop's inputs are unchanged; the full inputs differ only by dropped tokens.
-      return done(initialPath.lastComponent);
+      return finish(seedTrail);
     }
 
-    // bestPath[offset + k] holds the furthest-reaching path on diagonal k = oldPos - newPos.
-    // Positions range over -1 <= oldPos < oldLen and -1 <= newPos < newLen, so the edit graph has
+    // bestPos[offset + k] is how many old tokens the furthest-reaching path on diagonal
+    // k = oldPos - newPos has consumed, or -1 if there is no such path, and trails[offset + k] is
+    // that path's trail. (They are two arrays, rather than one array of objects, because allocating
+    // an object for every step of every path would take most of the running time.)
+    // Positions range over 0 <= oldPos <= oldLen and 0 <= newPos <= newLen, so the edit graph has
     // the oldLen + newLen + 1 diagonals -newLen..oldLen, and the loop below never leaves them: a
     // path that reaches an edge of the graph stops the exploration beyond it (see
     // minDiagonalToConsider and maxDiagonalToConsider). The loop also reads k - 1 and k + 1, hence
@@ -208,8 +200,10 @@ export default class Diff<
     // every lookup in the loop a slow dictionary access; the offset keeps every index within
     // [0, oldLen + newLen + 2].
     const offset = newLen + 1;
-    const bestPath: Path[] = new Array(oldLen + newLen + 3);
-    bestPath[offset] = initialPath;
+    const bestPos: number[] = new Array(oldLen + newLen + 3).fill(-1);
+    const trails: Trail[] = new Array(oldLen + newLen + 3);
+    bestPos[offset] = seedCount;
+    trails[offset] = seedTrail;
 
     // Once we hit the right edge of the edit graph on some diagonal k, we can
     // definitely reach the end of the edit graph in no more than k edits, so
@@ -232,16 +226,49 @@ export default class Diff<
 
     // The seed path may already sit on an edge of the graph (one text empty, or a prefix of the
     // other). Apply the same rule as the loop below; otherwise the first iteration would read one
-    // slot before the start of bestPath when the new text is empty.
-    if (initialPath.oldPos + 1 >= oldLen) {
+    // slot before the start of bestPos when the new text is empty.
+    if (seedCount >= oldLen) {
       maxDiagonalToConsider = -1;
     }
-    if (newPos + 1 >= newLen) {
+    if (seedCount >= newLen) {
       minDiagonalToConsider = 1;
+    }
+
+    // The main loop's running time grows with the square of the edit length. Once it has spent about
+    // as long as we estimate longestCommonSubsequence would need for the whole job, switch over to
+    // that. This way we don't waste much time on whichever of the two is slower for these inputs.
+    let switchEditLength = Infinity;
+    let lcsSearch: ReturnType<typeof longestCommonSubsequence> | undefined;
+
+    function execLcsSearch() {
+      lcsSearch ??= longestCommonSubsequence(plan!.oldIds, plan!.newIds, plan!.idCount);
+      const result = lcsSearch.next();
+      if (!result.done) {
+        return;
+      }
+      // Now that we know the edit length, jump straight to it. If it's over the limit, our caller
+      // will give up, just as if we had got there one step at a time.
+      editLength = oldLen + newLen;
+      for (let run = result.value; run; run = run.previous) {
+        editLength -= 2 * run.count;
+      }
+      // (Written like this to agree with our caller even if maxEditLength is NaN.)
+      if (!(editLength > maxEditLength)) {
+        return finish(result.value) || true;
+      }
     }
 
     // Main worker method. checks all permutations of a given edit length for acceptance.
     const execEditLength = () => {
+      if (plan && editLength === MIN_SWITCH_EDIT_LENGTH) {
+        switchEditLength = this.getSwitchEditLength(plan);
+      }
+      if (editLength >= switchEditLength) {
+        return execLcsSearch();
+      }
+
+      const {oldIds, newIds} = plan ?? {oldIds: [], newIds: []};
+
       // k here represents the number of a diagonal in the edit graph
       // (The variable name k is chosen to match the Myers diff paper)
       for (
@@ -249,46 +276,56 @@ export default class Diff<
         k <= Math.min(maxDiagonalToConsider, editLength);
         k += 2
       ) {
-        let basePath;
-        const removePath = bestPath[offset + k - 1],
-              addPath = bestPath[offset + k + 1];
-        if (removePath) {
-          // No one else is going to attempt to use this value, clear it
-          // @ts-expect-error - perf optimisation. This type-violating value will never be read.
-          bestPath[offset + k - 1] = undefined;
-        }
+        const i = offset + k,
+              removePos = bestPos[i - 1],
+              addPos = bestPos[i + 1];
+        // No one else is going to attempt to use this path, clear it
+        bestPos[i - 1] = -1;
 
-        const canAdd = addPath && addPath.oldPos - k < newLen;
-        const canRemove = removePath && removePath.oldPos + 1 < oldLen;
+        const canAdd = addPos >= 0 && addPos - k <= newLen;
+        const canRemove = removePos >= 0 && removePos < oldLen;
         if (!canAdd && !canRemove) {
           // If this path is a terminal then prune
-          // @ts-expect-error - perf optimisation. This type-violating value will never be read.
-          bestPath[offset + k] = undefined;
+          bestPos[i] = -1;
           continue;
         }
 
         // Select the diagonal that we want to branch from. We select the prior
         // path whose position in the old string is the farthest from the origin
         // and does not pass the bounds of the diff graph
-        if (!canRemove || (canAdd && removePath.oldPos < addPath.oldPos)) {
-          basePath = this.addToPath(addPath, true, false, 0, options);
-        } else {
-          basePath = this.addToPath(removePath, false, true, 1, options);
+        const added = !canRemove || (canAdd && removePos < addPos);
+        let oldPos = added ? addPos : removePos + 1;
+        let trail = trails[added ? i + 1 : i - 1];
+        if (!plan) {
+          trail = this.addToPath(trail as DraftChangeObject | undefined, added, !added, 1, options);
         }
 
-        newPos = this.extractCommon(basePath, newNormalized, oldNormalized, k, options);
-
-        if (basePath.oldPos + 1 >= oldLen && newPos + 1 >= newLen) {
-          // If we have hit the end of both strings, then we are done
-          return done(basePath.lastComponent) || true;
+        const commonStart = oldPos;
+        if (plan) {
+          while (oldPos < oldLen && oldPos - k < newLen && oldIds[oldPos] === newIds[oldPos - k]) {
+            oldPos++;
+          }
         } else {
-          bestPath[offset + k] = basePath;
-          if (basePath.oldPos + 1 >= oldLen) {
-            maxDiagonalToConsider = Math.min(maxDiagonalToConsider, k - 1);
+          while (oldPos < oldLen && oldPos - k < newLen && equalsAt(oldPos, oldPos - k)) {
+            oldPos++;
           }
-          if (newPos + 1 >= newLen) {
-            minDiagonalToConsider = Math.max(minDiagonalToConsider, k + 1);
-          }
+        }
+        if (oldPos > commonStart) {
+          trail = addMatches(trail, oldPos, oldPos - k, oldPos - commonStart);
+        }
+
+        if (oldPos >= oldLen && oldPos - k >= newLen) {
+          // If we have hit the end of both strings, then we are done
+          return finish(trail) || true;
+        }
+
+        bestPos[i] = oldPos;
+        trails[i] = trail;
+        if (oldPos >= oldLen) {
+          maxDiagonalToConsider = Math.min(maxDiagonalToConsider, k - 1);
+        }
+        if (oldPos - k >= newLen) {
+          minDiagonalToConsider = Math.max(minDiagonalToConsider, k + 1);
         }
       }
 
@@ -321,55 +358,37 @@ export default class Diff<
     }
   }
 
+  /** Returns `last` with `count` more tokens of the given kind added at the end. */
   private addToPath(
-    path: Path,
+    last: DraftChangeObject | undefined,
     added: boolean,
     removed: boolean,
-    oldPosInc: number,
+    count: number,
     options: AllDiffOptions
-  ): Path {
-    const last = path.lastComponent;
-    if (last && !options.oneChangePerToken && last.added === added && last.removed === removed) {
-      return {
-        oldPos: path.oldPos + oldPosInc,
-        lastComponent: {count: last.count + 1, added: added, removed: removed, previousComponent: last.previousComponent }
-      };
-    } else {
-      return {
-        oldPos: path.oldPos + oldPosInc,
-        lastComponent: {count: 1, added: added, removed: removed, previousComponent: last }
-      };
+  ): DraftChangeObject {
+    if (options.oneChangePerToken) {
+      for (; count > 1; count--) {
+        last = {count: 1, added, removed, previousComponent: last};
+      }
+    } else if (last && last.added === added && last.removed === removed) {
+      return {count: last.count + count, added, removed, previousComponent: last.previousComponent};
     }
+    return {count, added, removed, previousComponent: last};
   }
 
-  private extractCommon(
-    basePath: Path,
-    newTokens: TokenT[],
-    oldTokens: TokenT[],
-    k: number,
-    options: AllDiffOptions
-  ): number {
-    const newLen = newTokens.length,
-          oldLen = oldTokens.length;
-    let oldPos = basePath.oldPos,
-        newPos = oldPos - k,
-        commonCount = 0;
-
-    while (newPos + 1 < newLen && oldPos + 1 < oldLen && this.equals(oldTokens[oldPos + 1], newTokens[newPos + 1], options)) {
-      newPos++;
-      oldPos++;
-      commonCount++;
-      if (options.oneChangePerToken) {
-        basePath.lastComponent = {count: 1, previousComponent: basePath.lastComponent, added: false, removed: false};
-      }
+  /**
+   * Turns a back-to-front chain of components into an array in output order, detaching the links as
+   * we go, so the components end up as plain objects.
+   */
+  private unchain(lastComponent: DraftChangeObject | undefined): DraftChangeObject[] {
+    const components: DraftChangeObject[] = [];
+    for (let component = lastComponent; component;) {
+      const previous = component.previousComponent;
+      delete component.previousComponent;
+      components.push(component);
+      component = previous;
     }
-
-    if (commonCount && !options.oneChangePerToken) {
-      basePath.lastComponent = {count: commonCount, previousComponent: basePath.lastComponent, added: false, removed: false};
-    }
-
-    basePath.oldPos = oldPos;
-    return newPos;
+    return components.reverse();
   }
 
   // Receives tokens that have already been through normalizeToken().
@@ -395,14 +414,14 @@ export default class Diff<
   }
 
   /**
-   * Builds a DiscardPlan by first cutting the maximal common prefix, then collecting the distinct
-   * (normalized) token values on both sides of the rump and dropping every token whose value
-   * does not occur on the other side, unless a custom comparator was passed or equals was
+   * Builds a DiscardPlan by first cutting the maximal common prefix, then numbering the distinct
+   * (normalized) token values in the rump and dropping every token whose value does not occur on
+   * the other side, unless a custom comparator was passed or equals was
    * overridden. NaN is a special case that is dropped.
    *
    * (Note that our default equals() method just uses `===`, which is ALMOST an equivalence
    * relation except when one operand is NaN, in which case it always returns false, and is also
-   * identical to the notion of equality used by `Set`s for all values except NaN. Thus under our
+   * identical to the notion of equality used by `Map`s for all values except NaN. Thus under our
    * default notion of token equality, NaN tokens are never equal to anything, including other NaN
    * tokens, so ALWAYS represent insertions or deletions. Really this is a fairly silly special
    * case that is unlikely to come up, but we handle it just in case somebody calls diffArrays with
@@ -410,16 +429,14 @@ export default class Diff<
    *
    * Returns undefined - and leaves the caller running the plain, unoptimised algorithm - if a
    * custom `comparator` was passed or `equals` is overridden by a subclass, since then we can't
-   * collect each side's items in a Set to determine which items are unique to one side (as the
-   * set's notion of equality may differ from the comparator's).
+   * use a Map to determine which items are equal and which are unique to one side (as the map's
+   * notion of equality may differ from the comparator's).
    */
   private buildDiscardPlan(
-    oldTokens: TokenT[],
-    newTokens: TokenT[],
     oldNormalized: TokenT[],
     newNormalized: TokenT[],
     options: AllDiffOptions
-  ): DiscardPlan<TokenT> | undefined {
+  ): DiscardPlan | undefined {
     if (options.comparator) {
       return undefined;
     }
@@ -443,57 +460,100 @@ export default class Diff<
       prefixLen++;
     }
 
-    // The values occurring anywhere in each side's rump; a rump token whose value is absent from
-    // the other side's set is dropped.
-    const oldValues = new Set<TokenT>();
+    // Number the distinct values in the old rump, and look up the values in the new rump, noting
+    // which of them occur there.
+    const ids = new Map<TokenT, number>();
+    const oldIds: number[] = [];
     for (let i = prefixLen; i < oldNormalized.length; i++) {
-      oldValues.add(oldNormalized[i]);
+      const token = oldNormalized[i];
+      let id = ids.get(token);
+      if (id === undefined) {
+        id = ids.size;
+        ids.set(token, id);
+      }
+      oldIds.push(id);
     }
-    const newValues = new Set<TokenT>();
+    const occursInNew: boolean[] = new Array(ids.size).fill(false);
+    const newIds: number[] = [];
     for (let i = prefixLen; i < newNormalized.length; i++) {
-      newValues.add(newNormalized[i]);
+      const token = newNormalized[i];
+      const id = ids.get(token);
+      // Map equality agrees with === except for NaN, which never matches and must be dropped even
+      // if it occurs on both sides.
+      if (id === undefined || Number.isNaN(token)) {
+        newIds.push(-1);
+      } else {
+        newIds.push(id);
+        occursInNew[id] = true;
+      }
     }
 
-    // Set equality agrees with === except for NaN, which never matches and must be dropped even
-    // if it occurs on both sides. Remember where each retained token sat in its input.
-    function buildSkeleton(norm: TokenT[], otherValues: Set<TokenT>) {
-      const skNorm: TokenT[] = [];
+    // Drop the values that aren't on the other side, remembering where each retained token sat in
+    // its input.
+    function buildSkeleton(rumpIds: number[]) {
+      const skIds: number[] = [];
       const skToOrig: number[] = [];
-      for (let i = prefixLen; i < norm.length; i++) {
-        if (!Number.isNaN(norm[i]) && otherValues.has(norm[i])) {
-          skNorm.push(norm[i]);
-          skToOrig.push(i);
+      for (let i = 0; i < rumpIds.length; i++) {
+        if (occursInNew[rumpIds[i]]) {
+          skIds.push(rumpIds[i]);
+          skToOrig.push(prefixLen + i);
         }
       }
-      return {skNorm, skToOrig};
+      return {skIds, skToOrig};
     }
-    const oldS = buildSkeleton(oldNormalized, newValues);
-    const newS = buildSkeleton(newNormalized, oldValues);
+    const oldS = buildSkeleton(oldIds);
+    const newS = buildSkeleton(newIds);
     return {
       prefixLen,
-      discard: {
-        oldSkNorm: oldS.skNorm,
-        newSkNorm: newS.skNorm,
-        oldSkToOrig: oldS.skToOrig,
-        newSkToOrig: newS.skToOrig,
-        discardedOld: oldNormalized.length - prefixLen - oldS.skNorm.length,
-        discardedNew: newNormalized.length - prefixLen - newS.skNorm.length
-      }
+      oldIds: oldS.skIds,
+      newIds: newS.skIds,
+      idCount: ids.size,
+      oldSkToOrig: oldS.skToOrig,
+      newSkToOrig: newS.skToOrig
     };
+  }
+
+  /** Returns the edit length at which the main loop should hand over to longestCommonSubsequence. */
+  private getSwitchEditLength({oldIds, newIds, idCount}: DiscardPlan): number {
+    const newCounts = new Int32Array(idCount);
+    for (let i = 0; i < newIds.length; i++) {
+      newCounts[newIds[i]]++;
+    }
+    // For each old token, longestCommonSubsequence visits at most the 32-token words that contain its
+    // matches. Everything else it does takes, by measurement, about as long as 40 such visits for
+    // each token on either side. This is only an estimate, but it can't affect the result, just how
+    // soon we get it.
+    const wordCount = Math.ceil(newIds.length / 32);
+    let steps = 40 * (oldIds.length + newIds.length);
+    for (let i = 0; i < oldIds.length; i++) {
+      steps += Math.min(newCounts[oldIds[i]], wordCount);
+    }
+    // The main loop visits about editLength ** 2 / 2 paths to get to a given edit length. In
+    // practice one of those takes about as long as 8 steps, most of which turn out to be avoidable.
+    const switchEditLength = Math.ceil(Math.sqrt(2 * steps / 8));
+
+    // If a value occurs more often on one side than on the other, the surplus has to be edited away.
+    // If that alone takes us to the switch, there's no point in starting the main loop at all.
+    for (let i = 0; i < oldIds.length; i++) {
+      newCounts[oldIds[i]]--;
+    }
+    const minEditLength = newCounts.reduce((sum, count) => sum + Math.abs(count), 0);
+    return minEditLength >= switchEditLength ? 0 : switchEditLength;
   }
 
   /**
    * Reinstates both the common prefix and unique-to-one-side tokens dropped by buildDiscardPlan
-   * into the main loop's output. Both `components` and the return value are in output order.
+   * into the diff of the skeletons, given as its chain of matches. The return value is in output
+   * order.
    */
   private expandDiscarded(
-    components: DraftChangeObject[],
-    plan: DiscardPlan<TokenT>,
+    lastRun: MatchRun | undefined,
+    plan: DiscardPlan,
+    oldTokenCount: number,
+    newTokenCount: number,
     options: AllDiffOptions
   ): DraftChangeObject[] {
-    const {prefixLen, discard} = plan;
-    const endOld = prefixLen + discard.discardedOld + discard.oldSkNorm.length;
-    const endNew = prefixLen + discard.discardedNew + discard.newSkNorm.length;
+    const {prefixLen, oldSkToOrig, newSkToOrig} = plan;
     const out: DraftChangeObject[] = [];
 
     function emit(count: number, added: boolean, removed: boolean) {
@@ -508,40 +568,35 @@ export default class Diff<
 
     emit(prefixLen, false, false);
 
-    // Next skeleton index unconsumed on each side.
-    let skOld = 0, skNew = 0;
-
     // Each "gap" between matches (i.e. conserved/equal/unchanged tokens) begins just after the
     // previous match on each side.
     let oldGapStart = prefixLen, newGapStart = prefixLen;
 
-    for (const component of components) {
-      if (component.added) {
-        skNew += component.count;
-      } else if (component.removed) {
-        skOld += component.count;
-      } else {
-        let equalCount = 0;
-        for (let i = 0; i < component.count; i++) {
-          const oldGapEnd = discard.oldSkToOrig[skOld++];
-          const newGapEnd = discard.newSkToOrig[skNew++];
-          if (oldGapEnd !== oldGapStart || newGapEnd !== newGapStart) {
-            // Everything since the previous match is an edit, whether it came from the skeleton
-            // or was discarded. Emit removals first, as in the unoptimised diff.
-            emit(equalCount, false, false);
-            equalCount = 0;
-            emit(oldGapEnd - oldGapStart, false, true);
-            emit(newGapEnd - newGapStart, true, false);
-          }
-          equalCount++;
-          oldGapStart = oldGapEnd + 1;
-          newGapStart = newGapEnd + 1;
-        }
-        emit(equalCount, false, false);
-      }
+    const runs: MatchRun[] = [];
+    for (let run = lastRun; run; run = run.previous) {
+      runs.push(run);
     }
-    emit(endOld - oldGapStart, false, true);
-    emit(endNew - newGapStart, true, false);
+    for (const run of runs.reverse()) {
+      let equalCount = 0;
+      for (let i = run.count; i > 0; i--) {
+        const oldGapEnd = oldSkToOrig[run.oldEnd - i];
+        const newGapEnd = newSkToOrig[run.newEnd - i];
+        if (oldGapEnd !== oldGapStart || newGapEnd !== newGapStart) {
+          // Everything since the previous match is an edit, whether it came from the skeleton
+          // or was discarded. Emit removals first, as in the unoptimised diff.
+          emit(equalCount, false, false);
+          equalCount = 0;
+          emit(oldGapEnd - oldGapStart, false, true);
+          emit(newGapEnd - newGapStart, true, false);
+        }
+        equalCount++;
+        oldGapStart = oldGapEnd + 1;
+        newGapStart = newGapEnd + 1;
+      }
+      emit(equalCount, false, false);
+    }
+    emit(oldTokenCount - oldGapStart, false, true);
+    emit(newTokenCount - newGapStart, true, false);
     return out;
   }
 

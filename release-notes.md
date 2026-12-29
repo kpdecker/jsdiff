@@ -1,5 +1,9 @@
 # Release Notes
 
+## 10.0.2 (prerelease)
+
+- **Big performance improvement for texts with many differences.** When two texts turn out to differ in many places, jsdiff now switches from the Myers algorithm to a different one, which can be over 100x faster for large inputs. Smaller differences are found faster too. Results are unchanged. (Diffs that use a custom `comparator` can't benefit from the new algorithm.)
+
 ## 10.0.1
 
 Just 10.0.0 without the big .yarn folder that I included in the 10.0.0 release by mistake. Sorry!
