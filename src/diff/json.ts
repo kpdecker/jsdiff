@@ -14,7 +14,15 @@ class JsonDiff extends Diff<string, string, string | object> {
   castInput(value: string | object, options: DiffJsonOptionsNonabortable | DiffJsonOptionsAbortable) {
     const {undefinedReplacement, stringifyReplacer = (k, v) => typeof v === 'undefined' ? undefinedReplacement : v} = options;
 
-    return typeof value === 'string' ? value : JSON.stringify(canonicalize(value, null, null, stringifyReplacer), null, '  ');
+    if (typeof value === 'string') {
+      return value;
+    }
+
+    // JSON.stringify returns undefined (rather than a string) when the root
+    // value serializes to nothing, e.g. an object whose toJSON returns
+    // undefined or a replacer that returns undefined for the root. Treat
+    // that as empty input instead of crashing in tokenize.
+    return JSON.stringify(canonicalize(value, null, null, stringifyReplacer), null, '  ') ?? '';
   }
 
   normalizeToken(token: string, options: DiffJsonOptionsNonabortable | DiffJsonOptionsAbortable) {
