@@ -21,7 +21,8 @@ class LineDiff extends Diff<string, string> {
       }
     } else if (options.ignoreNewlineAtEof && !options.newlineIsToken) {
       if (token.endsWith('\n')) {
-        token = token.slice(0, -1);
+        // CRLF is one line ending; a bare CR is still part of the line's content.
+        token = token.slice(0, token.endsWith('\r\n') ? -2 : -1);
       }
     }
     return token;
