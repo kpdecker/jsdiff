@@ -78,6 +78,22 @@ describe('diff/json', function() {
       ]);
     });
 
+    it('should not crash when an object serializes to undefined at the root', function() {
+      // e.g. an object whose toJSON returns undefined: JSON.stringify
+      // returns undefined for it, which used to crash in tokenize.
+      expect(diffJson({toJSON: () => undefined}, {a: 123})).to.eql([
+        { count: 3, value: '{\n  "a": 123\n}', added: true, removed: false }
+      ]);
+      expect(diffJson({a: 123}, {toJSON: () => undefined})).to.eql([
+        { count: 3, value: '{\n  "a": 123\n}', added: false, removed: true }
+      ]);
+      expect(diffJson(
+        {a: 123},
+        {a: 123},
+        {stringifyReplacer: (key, value) => key === '' ? undefined : value}
+      )).to.eql([]);
+    });
+
     it('should accept already stringified JSON', function() {
       expect(diffJson(
         JSON.stringify({a: 123, b: 456, c: 789}, undefined, '  '),
