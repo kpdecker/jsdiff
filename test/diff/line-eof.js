@@ -47,6 +47,19 @@ describe('diffLines ignoreNewlineAtEof with CRLF', function() {
     ]);
   });
 
+  it('compares internal LF and CRLF endings equally only when requested', function() {
+    const oldText = 'a\r\nb';
+    const newText = 'a\nb';
+    expect(diffLines(oldText, newText, {ignoreNewlineAtEof: true})).to.eql([
+      {count: 2, added: false, removed: false, value: newText}
+    ]);
+    expect(diffLines(oldText, newText)).to.eql([
+      {count: 1, added: false, removed: true, value: 'a\r\n'},
+      {count: 1, added: true, removed: false, value: 'a\n'},
+      {count: 1, added: false, removed: false, value: 'b'}
+    ]);
+  });
+
   it('leaves separate newline tokens significant', function() {
     expect(diffLines('a', 'a\r\n', {ignoreNewlineAtEof: true, newlineIsToken: true})).to.eql([
       {count: 1, added: false, removed: false, value: 'a'},
