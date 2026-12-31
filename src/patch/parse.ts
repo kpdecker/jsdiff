@@ -65,6 +65,11 @@ export function parsePatch(uniDiff: string): StructuredPatch[] {
     return line === '-- ';
   }
 
+  // Matches the `===` underline that opens each section of a non-Git patch.
+  function isSectionSeparator(line: string): boolean {
+    return (/^===================================================================/).test(line);
+  }
+
   function parseIndex() {
     const index: Partial<StructuredPatch> = {};
     index.hunks = [];
@@ -126,6 +131,12 @@ export function parsePatch(uniDiff: string): StructuredPatch[] {
           // hunk header, or another diff header.
           if (isFileHeader(extLine) || isHunkHeader(extLine) || isDiffHeader(extLine)) {
             break;
+          }
+
+          // Git never writes a `===` underline, so one here means that this
+          // Git section had no hunks and a non-Git section follows it.
+          if (isSectionSeparator(extLine)) {
+            return;
           }
 
           // Parse `rename from` / `rename to` lines - these give us
@@ -230,7 +241,7 @@ export function parsePatch(uniDiff: string): StructuredPatch[] {
 
     while (i < diffstr.length) {
       const line = diffstr[i];
-      if (isDiffHeader(line) || isFileHeader(line) || (/^===================================================================/).test(line)) {
+      if (isDiffHeader(line) || isFileHeader(line) || isSectionSeparator(line)) {
         break;
       } else if (isHunkHeader(line)) {
         index.hunks.push(parseHunk());

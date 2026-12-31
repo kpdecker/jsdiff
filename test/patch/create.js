@@ -1441,6 +1441,23 @@ describe('patch/create', function() {
       });
     });
 
+    it('should not merge a hunkless Git patch with a following non-Git patch', function() {
+      const gitPatch = {
+        oldFileName: 'a/run.sh',
+        newFileName: 'b/run.sh',
+        isGit: true,
+        oldMode: '100644',
+        newMode: '100755',
+        hunks: []
+      };
+      // With differing filenames there's no `Index:` line, only the `===` underline
+      const plainPatch = structuredPatch('old.txt', 'new.txt', 'before\n', 'after\n', '', '');
+      const parsed = parsePatch(formatPatch([gitPatch, plainPatch]));
+      expect(parsed).to.have.length(2);
+      expect(parsed[0]).to.deep.equal(gitPatch);
+      expect(parsed[1]).to.deep.equal(plainPatch);
+    });
+
     it('should emit rename headers for patches with isGit and isRename', function() {
       const patch = {
         oldFileName: 'a/old.txt',
