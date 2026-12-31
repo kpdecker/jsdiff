@@ -2,7 +2,7 @@
 
 ## 10.0.2 (prerelease)
 
-- **The TypeScript types of `applyPatches` now let you call `loadFile`'s callback with just an error, and `patched`'s callback with no arguments**, like the examples in the README do. TypeScript code that calls `options.loadFile` itself may need changes, because the callback it passes can now be called without `data`.
+- [#801](https://github.com/kpdecker/jsdiff/pull/801) **The TypeScript types of `applyPatches` now let you call `loadFile`'s callback with just an error, and `patched`'s callback with no arguments**, like the examples in the README do. TypeScript code that calls `options.loadFile` itself may need changes, because the callback it passes can now be called without `data`.
 
 ## 10.0.1
 
