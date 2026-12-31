@@ -1475,6 +1475,164 @@ index e69de29..0000000`))
         }]);
     });
 
+    describe('`svn diff --git` patches', function() {
+      // Subversion writes both an `Index:` line and a `diff --git` line for each file
+      const underline = '===================================================================';
+
+      it('should parse a file with both an `Index:` and a `diff --git` line as one file', function() {
+        // This is the output of `svn diff --git wc`, where `wc` is a checkout of `trunk`. The
+        // `Index:` path is a local path; the `diff --git` paths are relative to the repository root
+        const patch =
+`Index: wc/foo.txt
+${underline}
+diff --git a/trunk/foo.txt b/trunk/foo.txt
+--- a/trunk/foo.txt\t(revision 1)
++++ b/trunk/foo.txt\t(working copy)
+@@ -1 +1 @@
+-a
++b
+`;
+        const expected = {
+          index: 'wc/foo.txt',
+          isGit: true,
+          oldFileName: 'a/trunk/foo.txt',
+          oldHeader: '(revision 1)',
+          newFileName: 'b/trunk/foo.txt',
+          newHeader: '(working copy)',
+          hunks: [
+            {
+              oldStart: 1, oldLines: 1,
+              newStart: 1, newLines: 1,
+              lines: ['-a', '+b']
+            }
+          ]
+        };
+        expect(parsePatch(patch)).to.eql([expected]);
+
+        expected.hunks[0].lines = ['-a\r', '+b\r'];
+        expect(parsePatch(patch.replaceAll('\n', '\r\n'))).to.eql([expected]);
+      });
+
+      it('should parse multiple files, including ones with no hunks', function() {
+        expect(parsePatch(
+`Index: empty.txt
+${underline}
+diff --git a/empty.txt b/empty.txt
+new file mode 100644
+Index: dir/copy.txt
+${underline}
+diff --git a/dir/original.txt b/dir/copy.txt
+copy from dir/original.txt
+copy to dir/copy.txt
+Index: old.txt
+${underline}
+diff --git a/old.txt b/old.txt
+deleted file mode 100644
+--- a/old.txt\t(revision 1)
++++ b/old.txt\t(nonexistent)
+@@ -1 +0,0 @@
+-goodbye
+`))
+          .to.eql([{
+            index: 'empty.txt',
+            isGit: true,
+            isCreate: true,
+            newMode: '100644',
+            oldFileName: 'a/empty.txt',
+            newFileName: 'b/empty.txt',
+            hunks: []
+          }, {
+            index: 'dir/copy.txt',
+            isGit: true,
+            isCopy: true,
+            oldFileName: 'a/dir/original.txt',
+            newFileName: 'b/dir/copy.txt',
+            hunks: []
+          }, {
+            index: 'old.txt',
+            isGit: true,
+            isDelete: true,
+            oldMode: '100644',
+            oldFileName: 'a/old.txt',
+            oldHeader: '(revision 1)',
+            newFileName: 'b/old.txt',
+            newHeader: '(nonexistent)',
+            hunks: [
+              {
+                oldStart: 1, oldLines: 1,
+                newStart: 1, newLines: 0,
+                lines: ['-goodbye']
+              }
+            ]
+          }]);
+      });
+
+      it('should parse a property change on the root of the working copy', function() {
+        expect(parsePatch(
+`Index: .
+${underline}
+diff --git a/trunk b/trunk
+--- a/trunk\t(revision 1)
++++ b/trunk\t(working copy)
+
+Property changes on: trunk
+___________________________________________________________________
+Added: svn:ignore
+## -0,0 +1 ##
++dist
+`))
+          .to.eql([{
+            index: '.',
+            isGit: true,
+            oldFileName: 'a/trunk',
+            oldHeader: '(revision 1)',
+            newFileName: 'b/trunk',
+            newHeader: '(working copy)',
+            hunks: []
+          }]);
+      });
+
+      it('should only merge an `Index:` and a `diff --git` line with just an underline between them', function() {
+        const gitSection = 'diff --git a/foo.txt b/foo.txt\nnew file mode 100644\n';
+        const gitFile = {
+          isGit: true,
+          isCreate: true,
+          newMode: '100644',
+          oldFileName: 'a/foo.txt',
+          newFileName: 'b/foo.txt',
+          hunks: []
+        };
+        const indexFile = {index: 'foo.txt', hunks: []};
+
+        expect(parsePatch(`Index: foo.txt\n\n${gitSection}`)).to.eql([indexFile, gitFile]);
+        expect(parsePatch(`Index: foo.txt\n${underline}\nCannot display: file marked as a binary type.\n${gitSection}`))
+          .to.eql([indexFile, gitFile]);
+        expect(parsePatch(`${gitSection}${underline}\n${gitSection}`)).to.eql([gitFile, gitFile]);
+      });
+
+      it('should not merge an `Index:` section into a following `diff --git` section for another file', function() {
+        // This is all that `svn diff` without `--git` writes for a new, empty file
+        const patch =
+`Index: empty.txt
+${underline}
+diff --git a/nonempty.txt b/nonempty.txt
+old mode 100644
+new mode 100755
+`;
+        expect(parsePatch(patch)).to.eql([{
+          index: 'empty.txt',
+          hunks: []
+        }, {
+          isGit: true,
+          oldFileName: 'a/nonempty.txt',
+          newFileName: 'b/nonempty.txt',
+          oldMode: '100644',
+          newMode: '100755',
+          hunks: []
+        }]);
+      });
+    });
+
     it('should unquote C-style quoted filenames in rename from/to', function() {
       expect(parsePatch(
 `diff --git "a/file\\twith\\ttabs.txt" b/normal.txt
