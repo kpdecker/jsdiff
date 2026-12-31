@@ -1,5 +1,9 @@
 # Release Notes
 
+## 10.0.2 (prerelease)
+
+- [#800](https://github.com/kpdecker/jsdiff/pull/800) **`parsePatch` no longer merges a Git patch that has no hunks (e.g. a mode change or pure rename) with a following non-Git patch that starts with a `===` underline.** Previously `formatPatch` output like this parsed back as a single patch, losing the Git file and attaching its file modes to the other one.
+
 ## 10.0.1
 
 Just 10.0.0 without the big .yarn folder that I included in the 10.0.0 release by mistake. Sorry!
