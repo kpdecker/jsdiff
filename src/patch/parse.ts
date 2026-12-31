@@ -65,6 +65,19 @@ export function parsePatch(uniDiff: string): StructuredPatch[] {
     return line === '-- ';
   }
 
+  // Checks whether the `diff --git` line we're at is for the same file as an
+  // `Index:` line and underline directly above it, as in `svn diff --git`
+  // output. We can only compare the last part of the paths, because the
+  // `Index:` path is a local path (just `.` for the current directory), while
+  // the `diff --git` paths are relative to the root of the repository.
+  function isSvnGitDiffHeader(index: Partial<StructuredPatch>): boolean {
+    if (!(/^Index:\s/).test(diffstr[i - 2]) || !(/^===================================================================/).test(diffstr[i - 1])) {
+      return false;
+    }
+    const baseName = index.index!.split('/').pop();
+    return baseName === '.' || diffstr[i].trim().endsWith('/' + baseName);
+  }
+
   function parseIndex() {
     const index: Partial<StructuredPatch> = {};
     index.hunks = [];
@@ -89,10 +102,11 @@ export function parsePatch(uniDiff: string): StructuredPatch[] {
       //
       // In both branches: if we've already seen a diff header for *this*
       // file and now we encounter another one, it must belong to the
-      // next file, so break.
+      // next file, so break. (The exception is `svn diff --git`, which
+      // writes both an `Index:` and a `diff --git` line for each file.)
 
       if (isGitDiffHeader(line)) {
-        if (seenDiffHeader) {
+        if (seenDiffHeader && !isSvnGitDiffHeader(index)) {
           return;
         }
         seenDiffHeader = true;
