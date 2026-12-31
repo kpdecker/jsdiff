@@ -123,7 +123,7 @@ interface DiffLinesOptions extends CommonDiffOptions {
   newlineIsToken?: boolean,
   /**
    * `true` to ignore a missing newline character at the end of the last line when comparing it to other lines.
-   * (By default, the line `'b\n'` in text `'a\nb\nc'` is not considered equal to the line `'b'` in text `'a\nb'`; this option makes them be considered equal.)
+   * (By default, the line `'b\n'` in text `'a\nb\nc'` is not considered equal to the line `'b'` in text `'a\nb'`; this option makes them be considered equal.) LF and CRLF are treated as equivalent line endings throughout the input, including on non-final lines.
    * Ignored if `ignoreWhitespace` or `newlineIsToken` are also true.
    * @default false
    */
