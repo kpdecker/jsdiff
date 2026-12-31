@@ -408,8 +408,8 @@ function applyStructuredPatch(
 }
 
 export interface ApplyPatchesOptions extends ApplyPatchOptions {
-  loadFile: (index: StructuredPatch, callback: (err: any, data: string) => void) => void,
-  patched: (index: StructuredPatch, content: string | false, callback: (err: any) => void) => void,
+  loadFile: (index: StructuredPatch, callback: (...args: [err: any] | [err: any, data: string]) => void) => void,
+  patched: (index: StructuredPatch, content: string | false, callback: (err?: any) => void) => void,
   complete: (err?: any) => void,
 }
 
@@ -452,13 +452,13 @@ export function applyPatches(uniDiff: string | StructuredPatch[], options: Apply
       const index = spDiff[currentIndex++];
       let synchronous = true;
       let completedSynchronously = false;
-      options.loadFile(index, function(err: any, data: string) {
+      options.loadFile(index, function(err: any, data?: string) {
         if (err) {
           return options.complete(err);
         }
 
-        const updatedContent = applyPatch(data, index, options);
-        options.patched(index, updatedContent, function(err: any) {
+        const updatedContent = applyPatch(data!, index, options);
+        options.patched(index, updatedContent, function(err?: any) {
           if (err) {
             return options.complete(err);
           }
