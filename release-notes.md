@@ -1,5 +1,9 @@
 # Release Notes
 
+## 10.0.2 (prerelease)
+
+- [#803](https://github.com/kpdecker/jsdiff/pull/803) **`diffLines` and the patch-creation functions are much faster on big texts that only changed in one place.** They no longer split the unchanged lines at the start and the end of the texts into tokens, which makes them about 17x faster for a single changed line in the middle of a 200,000-line file. Results are unchanged. (`diffLines` doesn't do this in async mode or with the `comparator`, `newlineIsToken`, `oneChangePerToken`, `stripTrailingCr` or `timeout` options.)
+
 ## 10.0.1
 
 Just 10.0.0 without the big .yarn folder that I included in the 10.0.0 release by mistake. Sorry!
