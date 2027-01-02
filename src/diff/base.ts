@@ -100,15 +100,29 @@ export default class Diff<
     const oldTokens = this.removeEmpty(this.tokenize(oldString, options));
     const newTokens = this.removeEmpty(this.tokenize(newString, options));
 
-    return this.diffWithOptionsObj(oldTokens, newTokens, options, callback);
+    return this.diffWithOptionsObj(oldTokens, newTokens, options, callback) as ChangeObject<ValueT>[] | undefined;
   }
 
-  private diffWithOptionsObj(
+  /**
+   * If `isWindow` is true, then the tokens passed are only the start of the full inputs: both full
+   * inputs go on with the same tokens, and both windows end with the same token. In that case this
+   * returns null if the diff of the full inputs might not simply be the diff of the windows followed
+   * by the rest as unchanged tokens.
+   *
+   * Of all the shortest diffs, the algorithm picks the one you get by walking back from the end of
+   * both inputs, always preferring an insertion to a deletion and a deletion to a match where
+   * there's a choice. So we need every token after the windows to be one where there's no choice
+   * but to match, i.e. dropping the last token of either side must make the longest common
+   * subsequence shorter. If that's true at the end of the windows then it stays true after
+   * appending any token to both, so checking it there is enough.
+   */
+  protected diffWithOptionsObj(
     oldTokens: TokenT[],
     newTokens: TokenT[],
     options: AllDiffOptions & Partial<TimeoutOption> & Partial<MaxEditLengthOption>,
-    callback: DiffCallbackAbortable<ValueT> | DiffCallbackNonabortable<ValueT> | undefined
-  ): ChangeObject<ValueT>[] | undefined {
+    callback: DiffCallbackAbortable<ValueT> | DiffCallbackNonabortable<ValueT> | undefined,
+    isWindow = false
+  ): ChangeObject<ValueT>[] | undefined | null {
     const done = (lastComponent: DraftChangeObject | undefined) => {
       // The main Myers algorithm loop (henceforth "the main loop", implemented below via repeated
       // calls to execEditLength) produced components for the skeleton of the rump only (the rump
@@ -165,6 +179,12 @@ export default class Diff<
     // buildDiscardPlan.
     const plan = this.buildDiscardPlan(
       oldTokens, newTokens, oldNormalizedAll, newNormalizedAll, options);
+
+    if (isWindow && oldTokens.length !== newTokens.length
+        && plan?.prefixLen === Math.min(oldTokens.length, newTokens.length)) {
+      // The last token of the longer window isn't needed to match all of the shorter one
+      return null;
+    }
 
     // So long as we were able to generate a `plan`, the main loop then runs on the skeleton.
     // All lengths from here on are skeleton lengths.
@@ -280,6 +300,10 @@ export default class Diff<
 
         if (basePath.oldPos + 1 >= oldLen && newPos + 1 >= newLen) {
           // If we have hit the end of both strings, then we are done
+          if (isWindow && (addPath?.oldPos === oldLen - 1 || removePath?.oldPos === oldLen - 2)) {
+            // One edit ago, we'd already matched as much without the last token of one side
+            return null;
+          }
           return done(basePath.lastComponent) || true;
         } else {
           bestPath[offset + k] = basePath;
@@ -314,8 +338,8 @@ export default class Diff<
     } else {
       while (editLength <= maxEditLength && Date.now() <= abortAfterTimestamp) {
         const ret = execEditLength();
-        if (ret) {
-          return ret as ChangeObject<ValueT>[];
+        if (ret !== undefined) {
+          return ret as ChangeObject<ValueT>[] | null;
         }
       }
     }

@@ -914,6 +914,38 @@ describe('patch/create', function() {
       });
     });
 
+    it('should only output the context lines of long unchanged parts', function() {
+      function unchanged(name) {
+        return Array.from({length: 50}, (_, i) => `${name}${i + 1}\n`).join('');
+      }
+      function text(change) {
+        return unchanged('a') + change + unchanged('b') + change + unchanged('c') + 'end';
+      }
+      function hunks(context) {
+        return structuredPatch(
+          'oldfile', 'newfile', text('old\n'), text('new\n'), undefined, undefined, {context}
+        ).hunks;
+      }
+      expect(hunks(2)).to.eql([
+        {
+          oldStart: 49, oldLines: 5, newStart: 49, newLines: 5,
+          lines: [' a49', ' a50', '-old', '+new', ' b1', ' b2']
+        },
+        {
+          oldStart: 100, oldLines: 5, newStart: 100, newLines: 5,
+          lines: [' b49', ' b50', '-old', '+new', ' c1', ' c2']
+        }
+      ]);
+      expect(hunks(0)).to.eql([
+        {oldStart: 51, oldLines: 1, newStart: 51, newLines: 1, lines: ['-old', '+new']},
+        {oldStart: 102, oldLines: 1, newStart: 102, newLines: 1, lines: ['-old', '+new']}
+      ]);
+      // The two hunks only merge once the context covers all the lines between them
+      expect(hunks(24).length).to.equal(2);
+      expect(hunks(25).length).to.equal(1);
+      expect(hunks(Infinity)[0].lines.length).to.equal(50 * 3 + 2 * 2 + 1 + 1);
+    });
+
     it('takes an optional callback option', function(done) {
       structuredPatch(
         'oldfile', 'newfile',

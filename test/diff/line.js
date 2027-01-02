@@ -1,4 +1,4 @@
-import {diffLines, diffTrimmedLines, tokenize} from '../../libesm/diff/line.js';
+import {diffLines, diffTrimmedLines, lineDiff, tokenize} from '../../libesm/diff/line.js';
 import {convertChangesToXML} from '../../libesm/convert/xml.js';
 
 import {expect} from 'chai';
@@ -236,6 +236,70 @@ describe('diff/line', function() {
         }
       );
     });
+  });
+
+  // diffLines skips the unchanged lines at both ends of the texts; lineDiff.diff doesn't
+  describe('skipping unchanged lines', function() {
+    const before = Array.from({length: 30}, (_, i) => `before ${i}\n`).join('');
+    const after = Array.from({length: 30}, (_, i) => `after ${i}\n`).join('');
+
+    it('should reinstate the skipped lines', function() {
+      expect(diffLines(before + 'old\n' + after, before + 'new\n' + after)).to.eql([
+        {value: before, count: 30, added: false, removed: false},
+        {value: 'old\n', count: 1, added: false, removed: true},
+        {value: 'new\n', count: 1, added: true, removed: false},
+        {value: after, count: 30, added: false, removed: false}
+      ]);
+      expect(diffLines(before + after, before + after)).to.eql([
+        {value: before + after, count: 60, added: false, removed: false}
+      ]);
+    });
+
+    it('should extend unchanged lines that differ in ignored ways', function() {
+      expect(diffLines(
+        before + ' A\nold\nb\n' + after,
+        before + 'a \nnew\n B\n' + after,
+        {ignoreCase: true, ignoreWhitespace: true}
+      )).to.eql([
+        {value: before + 'a \n', count: 31, added: false, removed: false},
+        {value: 'old\n', count: 1, added: false, removed: true},
+        {value: 'new\n', count: 1, added: true, removed: false},
+        {value: ' B\n' + after, count: 31, added: false, removed: false}
+      ]);
+    });
+
+    it('should not skip lines at the end that the diff does not match with each other', function() {
+      // One of the shortest diffs inserts 'b' and deletes the first 'a', but it's not the one we pick
+      const as = 'a\n'.repeat(30);
+      expect(diffLines('a\n' + as, 'b\n' + as)).to.eql([
+        {value: 'b\n', count: 1, added: true, removed: false},
+        {value: as, count: 30, added: false, removed: false},
+        {value: 'a\n', count: 1, added: false, removed: true}
+      ]);
+    });
+
+    for (const options of [{}, {ignoreCase: true}, {maxEditLength: 2}]) {
+      it(`should give the same result as not skipping anything with ${JSON.stringify(options)}`, function() {
+        // All texts of up to 3 lines, each line being one of 3
+        const texts = [''];
+        for (let i = 0; texts[i].length < 6; i++) {
+          texts.push(texts[i] + 'a\n', texts[i] + 'A\n', texts[i] + 'b\n');
+        }
+        const ends = ['a\n'.repeat(30), 'a\nb\n'.repeat(15), 'b\nA\na\n'.repeat(10) + 'a', after];
+        for (const end of ends) {
+          for (const oldText of texts) {
+            for (const newText of texts) {
+              const actual = diffLines(oldText + end, newText + end, options);
+              const expected = lineDiff.diff(oldText + end, newText + end, options);
+              // Much faster than asserting on each of them
+              if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+                expect(actual).to.eql(expected);
+              }
+            }
+          }
+        }
+      });
+    }
   });
 
   describe('#diffLinesNL', function() {

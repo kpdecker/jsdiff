@@ -132,8 +132,7 @@ interface StructuredPatchCallbackOptionNonabortable {
 
 // Purely an implementation detail of diffLinesResultToPatch, which mutates the result of diffLines
 // for convenience of implementation
-interface ChangeObjectPlusLines extends Partial<ChangeObject<string>> {
-  value: string;
+interface ChangeObjectPlusLines extends ChangeObject<string> {
   lines?: string[];
 }
 
@@ -246,7 +245,8 @@ export function structuredPatch(
       return;
     }
 
-    diff.push({value: '', lines: []}); // Append an empty value to make cleanup easier
+    // Append an empty value to make cleanup easier
+    diff.push({value: '', count: 0, added: false, removed: false});
 
     function contextLines(lines: string[]) {
       return lines.map(function(entry) { return ' ' + entry; });
@@ -257,7 +257,11 @@ export function structuredPatch(
         oldLine = 1, newLine = 1;
     for (let i = 0; i < diff.length; i++) {
       const current = diff[i],
-            lines = current.lines || splitLines(current.value);
+            lineCount = current.count,
+            // Nearly all of a big file may be unchanged, so don't split more of it than we need
+            lines = current.added || current.removed || lineCount <= context * 2
+              ? splitLines(current.value)
+              : splitFirstAndLastLines(current.value, context);
       current.lines = lines;
 
       if (current.added || current.removed) {
@@ -289,14 +293,14 @@ export function structuredPatch(
         // Identical context lines. Track line changes
         if (oldRangeStart) {
           // Close out any changes that have been output (or join overlapping)
-          if (lines.length <= context * 2 && i < diff.length - 2) {
+          if (lineCount <= context * 2 && i < diff.length - 2) {
             // Overlapping
             for (const line of contextLines(lines)) {
               curRange.push(line);
             }
           } else {
             // end the range and output
-            const contextSize = Math.min(lines.length, context);
+            const contextSize = Math.min(lineCount, context);
             for (const line of contextLines(lines.slice(0, contextSize))) {
               curRange.push(line);
             }
@@ -315,8 +319,8 @@ export function structuredPatch(
             curRange = [];
           }
         }
-        oldLine += lines.length;
-        newLine += lines.length;
+        oldLine += lineCount;
+        newLine += lineCount;
       }
     }
 
@@ -645,4 +649,17 @@ function splitLines(text: string): string[] {
     );
   }
   return result;
+}
+
+/**
+ * Like splitLines, but only returns the first `n` and the last `n` lines. The text must have at
+ * least 2n lines.
+ */
+function splitFirstAndLastLines(text: string, n: number): string[] {
+  let firstEnd = 0, lastStart = text.length;
+  for (let i = 0; i < n; i++) {
+    firstEnd = text.indexOf('\n', firstEnd) + 1;
+    lastStart = text.lastIndexOf('\n', lastStart - 2) + 1;
+  }
+  return splitLines(text.slice(0, firstEnd) + text.slice(lastStart));
 }
